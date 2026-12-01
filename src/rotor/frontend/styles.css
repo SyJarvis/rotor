@@ -2028,6 +2028,24 @@ svg.lucide { flex-shrink: 0; stroke-width: 1.5; }
 .agent-message-content ul,
 .agent-message-content ol { margin: .55em 0; padding-left: 1.7em; }
 .agent-message-content li { margin: .2em 0; }
+/* Tables inside a message need a scoped shell: the global table styles assume a
+   full-width data grid, and the message body sets pre-wrap for prose. */
+.agent-message-content .table-wrap {
+  margin: .85em 0;
+  white-space: normal;
+}
+.agent-message-content .table-scroll { overflow-x: auto; }
+.agent-message-content table {
+  min-width: 0;
+  font-size: 13px;
+}
+.agent-message-content th,
+.agent-message-content td {
+  padding: 8px 12px;
+  font-size: 13px;
+  white-space: normal;
+}
+.agent-message-content th { font-weight: 600; }
 .agent-message-content blockquote {
   margin: .7em 0;
   padding: .25em 0 .25em 1em;

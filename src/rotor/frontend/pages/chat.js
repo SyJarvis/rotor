@@ -785,6 +785,24 @@ function inlineMarkdown(value) {
     .replace(/~~([^~]+)~~/g, "<del>$1</del>");
 }
 
+// A table row must be wrapped by pipes. The leading and trailing pipes are
+// optional in common Markdown dialects, but requiring them keeps ordinary prose
+// that happens to contain "|" from being mistaken for a table.
+function splitTableRow(line) {
+  const trimmed = line.trim();
+  if (!trimmed.includes("|")) return null;
+  if (!trimmed.startsWith("|") || !trimmed.endsWith("|")) return null;
+  const cells = trimmed.slice(1, -1).split("|").map((cell) => cell.trim());
+  // "| |" alone is a one-cell row with no content; treat empty interiors as no table.
+  return cells.length ? cells : null;
+}
+
+function isTableSeparator(line) {
+  const cells = splitTableRow(line);
+  if (!cells || !cells.length) return false;
+  return cells.every((cell) => /^:?-{1,}:?$/.test(cell));
+}
+
 function renderMarkdown(value) {
   const source = String(value || "").replaceAll("\r\n", "\n");
   const codeBlocks = [];
@@ -803,7 +821,8 @@ function renderMarkdown(value) {
     listType = null;
   };
 
-  for (const line of lines) {
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
     const codeMatch = line.match(/^@@ROTOR_CODE_(\d+)@@$/);
     if (codeMatch && codeBlocks[Number(codeMatch[1])]) {
       closeList();
@@ -812,6 +831,32 @@ function renderMarkdown(value) {
         ? `<span class="agent-code-language">${escapeHtml(block.language)}</span>`
         : "";
       output.push(`<pre>${language}<code>${escapeHtml(block.code)}</code></pre>`);
+      continue;
+    }
+
+    // A table is recognised by the header row followed by the alignment row;
+    // ordinary text with pipes never satisfies the second condition.
+    const headerCells = splitTableRow(line);
+    if (headerCells && index + 1 < lines.length && isTableSeparator(lines[index + 1])) {
+      closeList();
+      const bodyCells = [];
+      let cursor = index + 2;
+      while (cursor < lines.length) {
+        const row = splitTableRow(lines[cursor]);
+        if (!row || isTableSeparator(lines[cursor])) break;
+        bodyCells.push(row);
+        cursor += 1;
+      }
+      const header = headerCells.map((cell) => `<th>${inlineMarkdown(cell)}</th>`).join("");
+      const body = bodyCells.length
+        ? `<tbody>${bodyCells
+            .map((row) => `<tr>${row.map((cell) => `<td>${inlineMarkdown(cell)}</td>`).join("")}</tr>`)
+            .join("")}</tbody>`
+        : "";
+      output.push(
+        `<div class="table-wrap"><div class="table-scroll"><table><thead><tr>${header}</tr></thead>${body}</table></div></div>`,
+      );
+      index = cursor - 1;
       continue;
     }
 
