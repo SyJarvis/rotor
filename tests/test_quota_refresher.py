@@ -68,6 +68,17 @@ def test_zhipu_plan_limit_code_is_recognized():
     assert _plan_reset_seconds({"error": {"code": "1113", "message": "别的错"}}) is None
 
 
+def test_zhipu_plan_limit_code_accepts_numeric_and_missing_codes():
+    # Upstreams serialize the code as a number in some responses.
+    assert _plan_reset_seconds({"error": {"code": 1308}}) == pytest.approx(120, abs=1)
+    fact = normalize_upstream_error(_status_error({"error": {"code": 1308}}))
+    assert fact.plan_limit is True
+    assert fact.channel_wide_cooldown is True
+    # Missing codes must not be coerced into a match.
+    assert _plan_reset_seconds({"error": {}}) is None
+    assert _plan_reset_seconds({"error": {"code": None}}) is None
+
+
 def test_clear_cooldown_filters_by_reason():
     engine = RoutingEngine()
     channel = _channel(["glm-6", "gpt-6"])

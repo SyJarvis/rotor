@@ -233,7 +233,9 @@ def _plan_reset_seconds(body: Any) -> float | None:
     error = body.get("error")
     if not isinstance(error, dict):
         return None
-    if error.get("code") in _ZHIPU_PLAN_LIMIT_CODES:
+    # Upstreams are inconsistent about whether error codes are strings or
+    # numbers, so normalize before matching.
+    if str(error.get("code")) in _ZHIPU_PLAN_LIMIT_CODES:
         return _PLAN_RECHECK_SECONDS
     if error.get("type") not in _PLAN_LIMIT_ERROR_TYPES:
         return None
