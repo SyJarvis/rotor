@@ -199,7 +199,12 @@ def _parse_retry_after(value: str | None) -> float | None:
             seconds = max(0.0, deadline.timestamp() - time())
         except (TypeError, ValueError, OverflowError, OSError):
             return None
-    return seconds if math.isfinite(seconds) and seconds >= 0 else None
+    if not math.isfinite(seconds) or seconds < 0:
+        return None
+    # Providers occasionally advertise absurd delays. Anything past the plan
+    # window horizon is treated as corrupt data instead of an exile that would
+    # silently remove a healthy channel for hours.
+    return min(seconds, _PLAN_RESET_MAX_SECONDS)
 
 
 _PLAN_LIMIT_ERROR_TYPES = {"usage_limit_reached", "insufficient_quota"}

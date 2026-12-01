@@ -33,6 +33,24 @@ def test_retry_after_seconds_are_finite_and_nonnegative(status_code, value, expe
 
 
 @pytest.mark.parametrize("status_code", [429, 503])
+def test_retry_after_is_capped_at_the_plan_window_horizon(status_code):
+    # A provider advertising a day-long delay must not exile the channel for
+    # that long; the value is clamped to the same horizon used for plan limits.
+    error = status_error(status_code, "86400")
+    assert retry_after_seconds(error) == exceptions._PLAN_RESET_MAX_SECONDS
+    assert (
+        normalize_upstream_error(error).retry_after_seconds
+        == exceptions._PLAN_RESET_MAX_SECONDS
+    )
+
+
+@pytest.mark.parametrize("value,expected", [("30", 30.0), ("300", 300.0), ("21599", 21599.0)])
+def test_retry_after_within_the_horizon_is_untouched(value, expected):
+    error = status_error(429, value)
+    assert retry_after_seconds(error) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("status_code", [429, 503])
 @pytest.mark.parametrize("value,expected", [
     ("Thu, 10 Sep 2026 04:02:00 GMT", 120.0),
     ("Thursday, 10-Sep-26 04:02:00 GMT", 120.0),
