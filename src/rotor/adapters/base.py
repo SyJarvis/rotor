@@ -221,6 +221,13 @@ class OpenAICompatibleAdapter(BaseAdapter):
             body["response_format"] = request.response_format
         if request.parallel_tool_calls is not None:
             body["parallel_tool_calls"] = request.parallel_tool_calls
+        extra = self.channel.extra or {}
+        for name in ("vllm_xargs", "return_token_ids"):
+            value = getattr(request, name)
+            if value is None:
+                value = extra.get(name)
+            if value is not None:
+                body[name] = value
         if request.stream:
             # Apply this after convert_request so provider adapters that
             # override conversion still request the final usage chunk.
