@@ -41,8 +41,6 @@ class AttemptAdmission:
     engine: RoutingEngine
     model: str
     channel: Channel
-    generation: int | None
-    is_probe: bool
     provider_succeeded: bool = False
     observed: bool = False
     released: bool = False
@@ -260,8 +258,6 @@ class RoutingEngine:
                 engine=self,
                 model=model,
                 channel=channel,
-                generation=None,
-                is_probe=False,
             )
             self._in_flight[key] = self._in_flight.get(key, 0) + 1
             self.adaptive.begin(model, channel.id)
@@ -492,7 +488,6 @@ class RoutingEngine:
                 "capabilities_match": capabilities_match,
                 "cooldown_seconds": round(cooldown_seconds, 3),
                 "routable": channel.enabled and capabilities_match and cooldown_seconds == 0 and not at_capacity,
-                "recovery_probe_eligible": False,
                 "in_flight": in_flight,
                 "in_flight_limit": in_flight_limit,
                 "reasons": reasons,

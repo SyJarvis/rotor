@@ -104,7 +104,7 @@ def test_cancelled_post_cooldown_attempt_releases_only_its_own_admission():
         env.engine.mark_unavailable("model", env.channel, 10)
         now[0] = 10.0
         probe = env.engine.admit_attempt("model", env.channel)
-        assert probe is not None and not probe.is_probe
+        assert probe is not None
         env.admission = probe
 
         async def send(message):
@@ -117,7 +117,7 @@ def test_cancelled_post_cooldown_attempt_releases_only_its_own_admission():
         assert env.engine.routing_state() == []
         assert env.engine.adaptive._stats[("model", env.channel.id)].inflight == 1
         next_probe = env.engine.admit_attempt("model", env.channel)
-        assert next_probe is not None and not next_probe.is_probe
+        assert next_probe is not None
         assert env.engine.adaptive._stats[("model", env.channel.id)].inflight == 2
         env.engine.release_attempt(next_probe)
         assert_released_and_closed(env)

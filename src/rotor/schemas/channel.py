@@ -290,7 +290,7 @@ class ChannelCooldownState(BaseModel):
     model: str
     channel_id: int
     channel_name: Optional[str] = None
-    phase: str = Field(description="cooldown or probe")
+    phase: str = Field(description="cooldown")
     remaining_seconds: int = Field(ge=0)
     cooldown_seconds: float = Field(ge=0)
     known_channel: bool = True
