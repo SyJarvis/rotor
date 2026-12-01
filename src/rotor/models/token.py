@@ -5,6 +5,13 @@ from typing import Optional
 from datetime import datetime
 
 
+def mask_token_key(key: str) -> str:
+    """Masked display form of an API key: prefix and suffix only, never the full secret."""
+    if len(key) <= 11:
+        return "•" * len(key)
+    return f"{key[:7]}••••{key[-4:]}"
+
+
 class Token(Base):
     """Token model for storing user API keys."""
 
@@ -74,5 +81,10 @@ class Token(Base):
     request_count: Mapped[int] = mapped_column(Integer, default=0)
     token_count: Mapped[int] = mapped_column(Integer, default=0, comment="Total tokens consumed")
 
+    @property
+    def key_hint(self) -> str:
+        """Masked key safe for read responses, logs, and display."""
+        return mask_token_key(self.key or "")
+
     def __repr__(self) -> str:
-        return f"<Token {self.key[:10]}... ({self.name})>"
+        return f"<Token {self.key_hint} ({self.name})>"

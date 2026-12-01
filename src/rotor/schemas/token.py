@@ -33,21 +33,35 @@ class TokenUpdate(BaseModel):
     expire_time: Optional[datetime] = None
 
 
-class TokenResponse(TokenBase):
-    """Schema for token response."""
+class TokenPublic(BaseModel):
+    """Schema for read responses: the API key itself is never serialized."""
     model_config = ConfigDict(from_attributes=True)
 
     id: int
     owner_id: Optional[int] = None
     is_base: bool = False
+    # Masked form only, e.g. "sk-abcd••••wxyz"; the full key is returned once on creation.
+    key_hint: str
+    name: str
+    user_id: Optional[str] = None
+    group: str = "default"
+    allowed_channels: Optional[List[int]] = None
     allowed_models: Optional[List[str]] = None
-    used_quota: int
+    enabled: bool
     expired: bool
+    quota: Optional[int] = None
+    used_quota: int
+    expire_time: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
-    last_used_at: Optional[datetime]
+    last_used_at: Optional[datetime] = None
     request_count: int
     token_count: int
+
+
+class TokenResponse(TokenPublic):
+    """Schema for token creation: the full key is disclosed exactly once."""
+    key: str = Field(..., description="Full API token key, returned only on creation")
 
 
 class TokenListItem(BaseModel):
@@ -58,7 +72,7 @@ class TokenListItem(BaseModel):
     owner_id: Optional[int] = None
     is_base: bool = False
     allowed_models: Optional[List[str]] = None
-    key: str
+    key_hint: str
     name: str
     user_id: Optional[str]
     enabled: bool
