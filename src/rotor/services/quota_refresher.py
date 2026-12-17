@@ -12,7 +12,7 @@ import logging
 import time
 
 import httpx
-from sqlalchemy import inspect, update
+from sqlalchemy import inspect, select, update
 
 from rotor.database import async_session_maker
 from rotor.models.channel import Channel
@@ -142,6 +142,9 @@ async def apply_subscription_status(db, channel, usage) -> None:
     """Persist confirmed loss of a Coding Plan; renewal never enables a channel."""
     if (usage.subscription_status == "inactive" and usage.opencode is None
             and usage.command_goat is None and is_zhipu_coding_channel(channel) and channel.enabled):
+        current_extra = await db.scalar(select(Channel.extra).where(Channel.id == channel.id))
+        if current_extra != channel.extra:
+            raise ZhipuQuotaError("Channel configuration changed; refresh usage again", 503)
         result = await db.execute(
             update(Channel).where(
                 Channel.id == channel.id,
@@ -149,7 +152,6 @@ async def apply_subscription_status(db, channel, usage) -> None:
                 Channel.base_url == channel.base_url,
                 Channel.key == channel.key,
                 Channel.auth_type == channel.auth_type,
-                Channel.extra == channel.extra,
                 Channel.protocol == channel.protocol,
                 Channel.enabled.is_(True),
             ).values(enabled=False).execution_options(synchronize_session=False)
@@ -198,12 +200,15 @@ class QuotaRefresher:
     async def _run(self) -> None:
         while True:
             now = time.monotonic()
-            pending = [at for at in self._next_at.values() if at > now]
-            delay = min(pending) - now if pending else TICK_SECONDS
-            try:
-                await asyncio.wait_for(self._wakeup.wait(), timeout=max(delay, 0.01))
-            except asyncio.TimeoutError:
-                pass
+            if self._next_at:
+                delay = max(min(self._next_at.values()) - now, 0.0)
+            else:
+                delay = TICK_SECONDS
+            if delay > 0.0:
+                try:
+                    await asyncio.wait_for(self._wakeup.wait(), timeout=max(delay, 0.01))
+                except asyncio.TimeoutError:
+                    pass
             self._wakeup.clear()
             for channel_id, due_at in sorted(self._next_at.items()):
                 if due_at > time.monotonic():
@@ -213,11 +218,14 @@ class QuotaRefresher:
                     await self._refresh(channel_id)
                 except Exception:
                     # A failed refresh must not strand a limited channel until
-                    # its safety-net horizon; retry on the current backoff.
+                    # its safety-net horizon; retry with exponential backoff.
                     logger.exception("quota refresh for channel %s failed", channel_id)
-                    self._next_at[channel_id] = (
-                        time.monotonic() + self._backoff.get(channel_id, BACKOFF_START_SECONDS)
+                    backoff = min(
+                        self._backoff.get(channel_id, BACKOFF_START_SECONDS),
+                        BACKOFF_MAX_SECONDS,
                     )
+                    self._backoff[channel_id] = min(backoff * 2, BACKOFF_MAX_SECONDS)
+                    self._next_at[channel_id] = time.monotonic() + backoff
 
     async def _refresh(self, channel_id: int) -> None:
         async with async_session_maker() as db:
