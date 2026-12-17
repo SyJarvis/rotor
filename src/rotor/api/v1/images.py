@@ -57,6 +57,7 @@ class ImageGenerationRequest(BaseModel):
 
     model: str
     prompt: str
+    size: str | None = None
     stream: bool = False
     user: str | None = None
 

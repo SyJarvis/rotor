@@ -148,3 +148,99 @@ def test_image_failure_records_normalized_attempt() -> None:
 
     assert accounting.attempts[0]["error"].code == "upstream_unavailable"
     assert accounting.attempts[0]["error"].fallback_allowed is True
+
+
+def test_image_generation_succeeds_without_size(monkeypatch) -> None:
+    import json
+    from unittest.mock import AsyncMock, Mock
+
+    from fastapi import Response
+    from starlette.requests import Request as StarletteRequest
+
+    from rotor.gateway.accounting import AccountingService
+    from rotor.gateway.routing import RoutingDecision
+
+    request = ImageGenerationRequest.model_validate({
+        "model": "image-model",
+        "prompt": "A small red house",
+    })
+    assert request.size is None
+    assert "size" not in request.provider_payload("provider-image-model")
+
+    channel = _channel(type="openai", protocol="openai", status=1, enabled=True, group="default")
+    seen_payloads = []
+    upstream_body = {"created": 1, "data": [{"b64_json": "AAAA"}]}
+
+    def upstream(req: httpx.Request) -> httpx.Response:
+        seen_payloads.append(json.loads(req.content))
+        return httpx.Response(200, json=upstream_body)
+
+    admission = SimpleNamespace(
+        engine=SimpleNamespace(release_attempt=Mock()),
+        channel_id=channel.id,
+        account_id=None,
+    )
+    routing_decision = RoutingDecision(
+        candidates=[channel],
+        strategy="priority",
+    )
+    recorded_features = []
+
+    def record_routing_decision(*args, **kwargs):
+        recorded_features.append(kwargs["features"])
+
+    monkeypatch.setattr(images_endpoint, "get_available_channels", AsyncMock(return_value=[channel]))
+    monkeypatch.setattr(
+        images_endpoint,
+        "get_session_lease_preference",
+        AsyncMock(return_value=SimpleNamespace(channel_id=None, reassessment_due=False)),
+    )
+    monkeypatch.setattr(
+        images_endpoint.routing_engine,
+        "route",
+        Mock(return_value=routing_decision),
+    )
+    monkeypatch.setattr(
+        images_endpoint.routing_engine,
+        "admit_attempt",
+        Mock(return_value=admission),
+    )
+    monkeypatch.setattr(
+        images_endpoint,
+        "AsyncClient",
+        lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(upstream)),
+    )
+    monkeypatch.setattr(
+        images_endpoint,
+        "accounting_service",
+        SimpleNamespace(
+            record_routing_decision=record_routing_decision,
+            record_success=AsyncMock(),
+            extract_usage=AccountingService().extract_usage,
+        ),
+    )
+    monkeypatch.setattr(images_endpoint, "attempt_recorder", SimpleNamespace(record=AsyncMock()))
+
+    http_request = StarletteRequest({
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/images/generations",
+        "headers": [],
+        "client": ("127.0.0.1", 12345),
+    })
+    api_response = Response()
+    result = asyncio.run(
+        images_endpoint.generate_image(
+            request,
+            http_request,
+            api_response,
+            db=SimpleNamespace(commit=AsyncMock()),
+            token=SimpleNamespace(id=7, key="tok", user_id=None, group="default"),
+        )
+    )
+
+    assert result == upstream_body
+    assert len(seen_payloads) == 1
+    assert "size" not in seen_payloads[0]
+    assert seen_payloads[0]["model"] == "provider-image-model"
+    assert recorded_features[0]["size"] is None
