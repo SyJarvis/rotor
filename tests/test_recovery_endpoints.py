@@ -1,4 +1,6 @@
 import asyncio
+import json
+import socket
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -11,7 +13,7 @@ import rotor.api.v1.anthropic as anthropic_endpoint
 import rotor.api.v1.chat as chat_endpoint
 import rotor.api.v1.images as images_endpoint
 import rotor.api.v1.responses as responses_endpoint
-from rotor.core.exceptions import ChannelsTemporarilyUnavailable
+from rotor.core.exceptions import ChannelsAtCapacity, ChannelsTemporarilyUnavailable
 from rotor.schemas.request import AnthropicMessageRequest, ChatCompletionRequest
 from rotor.schemas.responses import ResponsesRequest
 from tests.test_attempt_latency import CompletionStream, environment
@@ -125,9 +127,13 @@ def test_cancellation_during_provider_call_releases_channel_capacity(environment
         task = asyncio.create_task(invoke(env, protocol))
         try:
             await asyncio.wait_for(entered.wait(), timeout=5)
-            with pytest.raises(ChannelsTemporarilyUnavailable) as caught:
+            error_type = ChannelsAtCapacity if protocol == "chat" else ChannelsTemporarilyUnavailable
+            with pytest.raises(error_type) as caught:
                 await asyncio.wait_for(invoke(env, protocol), timeout=5)
             assert caught.value.headers == {"Retry-After": "1"}
+            if protocol == "chat":
+                assert caught.value.status_code == 503
+                assert caught.value.detail["error"]["code"] == "channels_at_capacity"
         finally:
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -136,6 +142,111 @@ def test_cancellation_during_provider_call_releases_channel_capacity(environment
     asyncio.run(exercise())
     assert_released(env)
     assert all(client.is_closed for client in clients)
+
+
+def test_chat_disconnect_cancels_upstream_and_releases_capacity(environment, monkeypatch):
+    env = environment
+    entered = asyncio.Event()
+    disconnected = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def upstream(request):
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    async def receive():
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    clients = prepare(env, monkeypatch, upstream)
+    env.channels[0].extra["max_in_flight"] = 1
+
+    async def exercise():
+        request = Request({"type": "http", "method": "POST", "path": "/", "headers": [],
+                           "client": ("127.0.0.1", 1)}, receive)
+        body = ChatCompletionRequest(model="model", messages=[{"role": "user", "content": "hi"}])
+        task = asyncio.create_task(chat_endpoint.chat_completions(body, request, Response(), env.db, env.token))
+        await asyncio.wait_for(entered.wait(), 5)
+        disconnected.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        assert cancelled.is_set()
+
+    asyncio.run(exercise())
+    assert_released(env)
+    assert all(client.is_closed for client in clients)
+
+
+def test_chat_real_network_disconnect_through_app_middleware(environment, monkeypatch):
+    import uvicorn
+    from rotor.config import settings
+    from rotor.conversations.store import ConversationStore
+    from rotor.core.deps import get_current_token
+    from rotor.database import get_db
+    from rotor.main import app
+
+    env = environment
+    entered = asyncio.Event()
+    cancelled = asyncio.Event()
+    store = ConversationStore()
+    monkeypatch.setattr(settings, "CONVERSATION_STORE_ENABLED", True)
+    monkeypatch.setattr(chat_endpoint, "conversation_store", store)
+
+    async def upstream(request):
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    clients = prepare(env, monkeypatch, upstream)
+    env.channels[0].extra["max_in_flight"] = 1
+    monkeypatch.setitem(app.dependency_overrides, get_db, lambda: env.db)
+    monkeypatch.setitem(app.dependency_overrides, get_current_token, lambda: env.token)
+
+    async def exercise():
+        store._queue = asyncio.Queue()
+        server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="critical"))
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(128)
+        sock.setblocking(False)
+        task = asyncio.create_task(server.serve(sockets=[sock]))
+        writer = None
+        try:
+            while not server.started:
+                await asyncio.sleep(0.01)
+            reader, writer = await asyncio.open_connection(*sock.getsockname())
+            body = json.dumps({"model": "model", "messages": [{"role": "user", "content": "hi"}]}).encode()
+            writer.write(b"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+            await writer.drain()
+            await asyncio.wait_for(entered.wait(), 5)
+            writer.close()
+            await writer.wait_closed()
+            await asyncio.wait_for(cancelled.wait(), 5)
+            for _ in range(500):
+                if not env.engine._in_flight and clients[0].is_closed:
+                    break
+                await asyncio.sleep(0.01)
+            assert_released(env)
+            assert clients[0].is_closed
+            events = list(store._queue._queue)
+            assert any(event.record_op and event.record_op["fields"].get("status") == "started" for event in events)
+            commits = [event for event in events if event.kind == "commit"]
+            assert len(commits) == 1
+            assert commits[0].payload["status"] == "cancelled"
+            assert commits[0].record_op["fields"]["status"] == "cancelled"
+        finally:
+            if writer is not None:
+                writer.close()
+            server.should_exit = True
+            await asyncio.wait_for(task, 5)
+            sock.close()
+
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("protocol", PROTOCOLS)

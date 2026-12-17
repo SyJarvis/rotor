@@ -263,6 +263,21 @@ class RoutingEngine:
             self.adaptive.begin(model, channel.id)
             return admission
 
+    def admit_attempt_with_reason(
+        self, model: str, channel: Channel
+    ) -> tuple[AttemptAdmission | None, str | None]:
+        """Admit or capture the rejection reason under the same routing lock."""
+        with self._lock:
+            admission = self.admit_attempt(model, channel)
+            if admission is not None:
+                return admission, None
+            if not channel.enabled:
+                return None, "disabled"
+            state = self._cooldowns.get((model, channel.id))
+            if state is not None and state.deadline > self._now():
+                return None, "cooldown"
+            return None, "capacity"
+
     def release_attempt(self, admission: AttemptAdmission) -> None:
         """Release ownership even if cancellation or persistence skipped observation."""
         with self._lock:

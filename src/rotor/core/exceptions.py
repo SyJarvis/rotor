@@ -600,6 +600,21 @@ class ChannelException(APIRouterException):
         super().__init__(status_code=status_code, detail=error_detail)
 
 
+class ChannelsAtCapacity(APIRouterException):
+    """Compatible channels have no free concurrent request slots."""
+
+    def __init__(self, model: str) -> None:
+        super().__init__(
+            status_code=503,
+            detail={"error": {
+                "message": f"Channels for model '{model}' are at concurrency capacity; retry shortly",
+                "type": "server_error",
+                "code": "channels_at_capacity",
+            }},
+            headers={"Retry-After": "1"},
+        )
+
+
 class ChannelsTemporarilyUnavailable(APIRouterException):
     """Compatible channels are cooling down or running a recovery probe.
 

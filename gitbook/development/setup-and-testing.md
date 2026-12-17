@@ -17,6 +17,26 @@ python -m pip install pytest pytest-asyncio openai anthropic
 node --experimental-vm-modules --test tests/test_*.mjs
 ```
 
+## 部署机（pi5）上的测试环境
+
+`pi5` 的架构与开发机不同，仓库内的 `.venv` 是 macOS 产物，在 Pi 上无法执行。
+测试需使用部署机上自建的 Linux 虚拟环境，它位于仓库外，避免与仓库内目录混淆：
+
+```bash
+python3 -m venv /home/pi/workspace/rotor-venv
+/home/pi/workspace/rotor-venv/bin/python -m pip install -e .
+/home/pi/workspace/rotor-venv/bin/python -m pip install pytest pytest-asyncio openai anthropic
+```
+
+运行测试时直接指定该解释器：
+
+```bash
+cd /home/pi/workspace/rotor
+/home/pi/workspace/rotor-venv/bin/python -m pytest -q
+```
+
+`asyncpg` 等依赖在 ARM 上可能从源码编译，首次安装耗时较长且受网络影响，失败时重试即可。
+
 ## 运行测试
 
 运行全部测试：

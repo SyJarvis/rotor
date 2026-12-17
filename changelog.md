@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — 容量拒绝可区分与断连即时取消
+
+- [路由引擎](src/rotor/gateway/routing.py) 新增 `admit_attempt_with_reason()`：在同一把路由锁内记录拒绝原因（`disabled` / `cooldown` / `capacity`），供上游调用方区分渠道冷却与并发打满。
+- 新增 [异常](src/rotor/core/exceptions.py) `ChannelsAtCapacity`：[聊天接口](src/rotor/api/v1/chat.py) 在候选渠道全部因并发上限被拒时返回 503 与 `Retry-After: 1`，错误码 `channels_at_capacity`，与冷却导致的 `ChannelsTemporarilyUnavailable` 区分开。
+- [聊天接口](src/rotor/api/v1/chat.py) 非流式请求监听客户端断连，立即取消上游调用、关闭客户端并释放占用的并发额度，会话记录落为 `cancelled`。
+- 部署文档（[setup-and-testing.md](gitbook/development/setup-and-testing.md)）补充 pi5 部署机测试环境说明。
+- 回归见 [test_connect_retry.py](tests/test_connect_retry.py)、[test_recovery_endpoints.py](tests/test_recovery_endpoints.py)。
+
 ## Unreleased — Responses 转换兼容 Chat 上游 reasoning 字段
 
 - [Responses 转换](src/rotor/adapters/protocol/responses.py) 将 Chat Completions 上游返回的字符串 `reasoning` 字段与 `reasoning_content` 同等映射为 Responses 的 reasoning 输出，流式与非流式一致生效，不再误报 "Upstream reasoning output requires a native Responses channel"；复杂或加密的 reasoning 负载仍保持显式失败。上游完整性校验（[openai_integrity.py](src/rotor/adapters/protocol/openai_integrity.py)）的消息白名单同步放行 `reasoning`，非流式仅含 reasoning 的消息不再被误判无效，空消息仍拒绝。回归见 [test_responses_semantics.py](tests/test_responses_semantics.py)。

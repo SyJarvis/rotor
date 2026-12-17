@@ -81,6 +81,23 @@ def test_channel_concurrency_cap_applies_to_different_model_aliases():
     engine.release_attempt(retry)
 
 
+def test_admission_rejection_reason_is_recorded_before_state_changes():
+    now = [100.0]
+    engine = RoutingEngine(clock=lambda: now[0])
+    channel = SimpleNamespace(id=7, enabled=True, extra={"max_in_flight": 1})
+    admission, reason = engine.admit_attempt_with_reason("model", channel)
+    assert admission is not None and reason is None
+    rejected, capacity_reason = engine.admit_attempt_with_reason("model", channel)
+    assert rejected is None and capacity_reason == "capacity"
+    engine.release_attempt(admission)
+    engine.mark_unavailable("model", channel, 10)
+    rejected, cooldown_reason = engine.admit_attempt_with_reason("model", channel)
+    assert rejected is None and cooldown_reason == "cooldown"
+    now[0] += 10
+    assert capacity_reason == "capacity"
+    assert cooldown_reason == "cooldown"
+
+
 def test_channel_concurrency_cap_is_atomic_across_models():
     engine = RoutingEngine()
     channel = SimpleNamespace(id=7, enabled=True, extra={"max_in_flight": 3})
