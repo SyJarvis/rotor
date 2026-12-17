@@ -3,6 +3,7 @@
 from copy import deepcopy
 import json
 
+from rotor.adapters.protocol.openai_integrity import _carries_stream_content
 from rotor.core.exceptions import UpstreamOverloaded, UpstreamProtocolError, is_overload_error_signal
 
 
@@ -96,7 +97,7 @@ class ChatStreamIntegrity:
         _require(isinstance(choice, dict), "Invalid converted stream choice")
         delta = choice.get("delta") or {}
         _require(isinstance(delta, dict), "Invalid converted stream delta")
-        _require(self.finish_reason is None or not delta, "Content after converted stream termination")
+        _require(self.finish_reason is None or not _carries_stream_content(delta), "Content after converted stream termination")
         for tool in delta.get("tool_calls") or []:
             _require(isinstance(tool, dict) and isinstance(tool.get("index"), int), "Invalid converted tool index")
             state = self.tools.setdefault(tool["index"], {"id": "", "name": "", "arguments": ""})
@@ -106,12 +107,13 @@ class ChatStreamIntegrity:
                 state["id"] = tool["id"]
             if function.get("name"):
                 state["name"] = function["name"]
-            if "arguments" in function:
+            if "arguments" in function and function["arguments"] is not None:
                 _require(isinstance(function["arguments"], str), "Invalid converted tool argument delta")
                 state["arguments"] += function["arguments"]
-        if choice.get("finish_reason") is not None:
-            _require(isinstance(choice["finish_reason"], str) and bool(choice["finish_reason"]), "Invalid converted stop reason")
-            self.finish_reason = choice["finish_reason"]
+        finish_reason = choice.get("finish_reason")
+        if finish_reason not in (None, ""):
+            _require(isinstance(finish_reason, str) and bool(finish_reason), "Invalid converted stop reason")
+            self.finish_reason = finish_reason
 
     def finish(self):
         _require(self.finish_reason is not None, "Converted stream ended without a stop reason")
