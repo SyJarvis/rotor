@@ -270,14 +270,20 @@ def test_unknown_or_empty_finish_never_becomes_chat_or_responses_success(finish)
         state.feed(chunk(delta={"content": "partial"}, finish=finish))
 
 
-@pytest.mark.parametrize("finish", ["max_tokens", "end_turn"])
-def test_native_finish_values_canonicalize_in_stream_but_fail_nonstream(finish):
-    with pytest.raises(UpstreamProtocolError, match="finish reason"):
-        validate_chat_response(completion(finish=finish))
+@pytest.mark.parametrize(
+    ("finish", "expected"),
+    [("STOP", "stop"), ("end_turn", "stop"), ("eos", "stop"), ("max_tokens", "length")],
+)
+def test_native_finish_values_canonicalize_in_nonstream_and_stream(finish, expected):
+    body = completion(finish=finish)
+    assert validate_chat_response(body) is body
+    assert body["choices"][0]["finish_reason"] == expected
+
     state = ChatStreamIntegrity()
     event = chunk(delta={"content": "partial"}, finish=finish)
     state.feed(event)
-    assert state.choices == {0: {"max_tokens": "length", "end_turn": "stop"}[finish]}
+    assert event["choices"][0]["finish_reason"] == expected
+    assert state.choices == {0: expected}
 
 
 def test_empty_finish_reason_is_stream_noise_but_stays_invalid_nonstream():
