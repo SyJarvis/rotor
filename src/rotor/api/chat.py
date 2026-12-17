@@ -151,7 +151,7 @@ async def delete_attachment(conversation_id: str, attachment_id: str, actor: Adm
 async def _canonical_request(store: ChatStore, user_id: int, conversation: dict) -> engine.AdminChatRequest:
     messages = []
     for message in conversation["messages"]:
-        if message["role"] == "assistant" and (not message["content"] or message["status"] == "error"):
+        if message["role"] == "assistant" and (not (message["content"] or "").strip() or message["status"] == "error"):
             continue
         attachments = [await _call(store.attachment, user_id, conversation["id"], item["id"])
                        for item in message.get("attachments", [])]

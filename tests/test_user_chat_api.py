@@ -480,3 +480,34 @@ def test_sdk_gateway_stream_charges_only_the_account(tmp_path, monkeypatch, api_
                 assert len((await db.scalars(select(RequestLog))).all()) == 1
 
     asyncio.run(exercise())
+
+
+def test_whitespace_only_stopped_assistant_message_does_not_break_follow_up(tmp_path, monkeypatch):
+    seen_messages = []
+
+    async def generate(payload, *args):
+        seen_messages.append([(item.role, item.content) for item in payload.messages])
+        yield {"type": "delta", "content": "recovered"}
+        yield {"type": "done", "content": "recovered", "usage": None}
+
+    monkeypatch.setattr(engine, "_completion_events", generate)
+
+    async def exercise():
+        async with fixture(tmp_path, monkeypatch) as (client, store, _):
+            document = await create(client)
+            _, lease = store.begin(1, document["id"], document["revision"], document["settings"], {"content": "first"})
+            try:
+                stopped = store.checkpoint(lease, "\n", status="stopped")
+            finally:
+                lease.close()
+            assert stopped["messages"][-1]["role"] == "assistant"
+            assert stopped["messages"][-1]["content"] == "\n"
+            assert stopped["messages"][-1]["status"] == "stopped"
+
+            response = await client.post("/api/chat/completions", json=completion(stopped, "follow up"))
+            assert response.status_code == 200
+            streamed = events(response)
+            assert streamed[-1]["type"] == "done"
+            assert seen_messages == [[("user", "first"), ("user", "follow up")]]
+
+    asyncio.run(exercise())
