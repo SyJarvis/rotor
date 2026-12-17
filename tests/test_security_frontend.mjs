@@ -218,3 +218,24 @@ test('account panel contains only profile actions and all security actions avoid
   assert.ok([...security.matchAll(/<button\b([^>]*)>/g)].every((match) => match[1].includes('type="button"')));
   assert.ok(!sources['index.html'].includes('href="/oauth/apps"'));
 });
+
+test('change-password 401 shows form error without triggering global logout', async () => {
+  let authRequired = 0;
+  let grantsUnauthorized = false;
+  const h = await environment({ handler: ({ path }) => {
+    if (path === '/api/auth/change-password') return response({ detail: 'Current password is incorrect' }, 401);
+    if (path === '/api/oauth/grants' && grantsUnauthorized) return response({ detail: 'Unauthorized' }, 401);
+  } });
+  h.window.addEventListener('rotorauthrequired', () => { authRequired++; });
+  await h.click('securityPasswordToggle');
+  for (const id of ['accountCurrentPassword', 'accountNewPassword', 'accountConfirmPassword']) h.get(id).value = 'valid-password';
+  await h.click('accountPasswordSave');
+  assert.equal(authRequired, 0);
+  assert.equal('handleUnauthorized' in h.requests.at(-1).options, false);
+  assert.equal(h.get('securityPasswordStatus').textContent, 'Current password is incorrect');
+  assert.equal(h.get('securityPasswordPanel').hidden, false);
+  assert.equal(h.window.ROTOR_ACTOR?.id, 7);
+  grantsUnauthorized = true;
+  await h.click('securityDevicesRefresh');
+  assert.equal(authRequired, 1);
+});

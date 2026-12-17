@@ -26,26 +26,27 @@ export function handleAdminUnauthorized(response) {
 }
 
 export async function api(path, options = {}) {
-  const headers = { ...(options.headers || {}) };
-  if (options.body) headers["Content-Type"] = "application/json";
-  const method = String(options.method || "GET").toUpperCase();
+  const { handleUnauthorized = true, ...fetchOptions } = options;
+  const headers = { ...(fetchOptions.headers || {}) };
+  if (fetchOptions.body) headers["Content-Type"] = "application/json";
+  const method = String(fetchOptions.method || "GET").toUpperCase();
   if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
     Object.assign(headers, adminCsrfHeaders());
   }
 
   const epoch = sessionEpoch, controller = new AbortController();
   const abort = () => controller.abort();
-  if (options.signal?.aborted) controller.abort();
-  else options.signal?.addEventListener("abort", abort, { once: true });
+  if (fetchOptions.signal?.aborted) controller.abort();
+  else fetchOptions.signal?.addEventListener("abort", abort, { once: true });
   sessionRequests.add(controller);
   try {
   const response = await fetch(path, {
-    ...options,
+    ...fetchOptions,
     credentials: "same-origin",
     signal: controller.signal,
     headers,
   });
-  handleAdminUnauthorized(response);
+  if (handleUnauthorized) handleAdminUnauthorized(response);
   if (epoch !== sessionEpoch) throw new DOMException("Session changed", "AbortError");
 
   if (!response.ok) {
@@ -71,7 +72,7 @@ export async function api(path, options = {}) {
   return result;
   } finally {
     sessionRequests.delete(controller);
-    options.signal?.removeEventListener("abort", abort);
+    fetchOptions.signal?.removeEventListener("abort", abort);
   }
 }
 
