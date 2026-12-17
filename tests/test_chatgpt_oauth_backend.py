@@ -861,3 +861,22 @@ def test_sql_echo_hides_oauth_credentials(tmp_path, caplog):
     assert "access-secret-never-log" not in caplog.text
     assert "refresh-secret-never-log" not in caplog.text
     assert "SQL parameters hidden" in caplog.text
+
+
+def test_oauth_usage_returns_502_on_client_oauth_error(tmp_path, monkeypatch):
+    async def exercise():
+        async with database(tmp_path, monkeypatch) as sessions:
+            channel = await seed(sessions)
+            channels.usage_cache.invalidate(channel.id)
+
+            async def failing_fetch_usage(*args, **kwargs):
+                raise oauth.OAuthError("OAuth token expired", status_code=401)
+
+            monkeypatch.setattr(channels.quota_refresher, "fetch_usage", failing_fetch_usage)
+            app = app_for(sessions)
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.get(f"/api/admin/channels/{channel.id}/oauth/usage?refresh=true")
+                assert response.status_code == 502
+                assert response.json() == {"detail": "OAuth token expired"}
+
+    asyncio.run(exercise())
