@@ -11,11 +11,13 @@ from starlette.responses import Response
 import rotor.api.v1.chat as chat_endpoint
 import rotor.api.v1.responses as responses_endpoint
 from rotor.adapters.protocol.responses import (
+    chat_request_to_responses_payload,
     chat_response_to_responses,
     responses_required_capabilities,
 )
 from rotor.gateway.accounting import AccountingService
 from rotor.gateway.routing import RoutingEngine
+from rotor.schemas.request import ChatCompletionRequest
 from rotor.schemas.responses import ResponsesRequest
 from rotor.services.session_leases import SessionLeasePreference
 
@@ -233,3 +235,88 @@ def test_native_responses_stream_is_preserved(endpoint):
     assert result[0]["response"]["id"] == "resp_native"
     assert endpoint.sent[0][1]["reasoning"] == {"effort": "high"}
     assert len(endpoint.sent) == 1
+
+
+def test_chat_to_responses_uses_output_text_for_assistant_and_string_for_tool_output():
+    request = ChatCompletionRequest.model_validate({
+        "model": "gpt-5",
+        "messages": [
+            {"role": "system", "content": [{"type": "text", "text": "Be concise."}]},
+            {"role": "user", "content": [{"type": "text", "text": "Check status"}]},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "Running check"},
+                    {"type": "refusal", "refusal": "partial"},
+                ],
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "get_status", "arguments": "{}"},
+                }],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call_1",
+                "content": [
+                    {"type": "text", "text": "line 1"},
+                    {"type": "text", "text": "line 2"},
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "All systems operational."}],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call_2",
+                "content": [{"type": "text", "text": "img"}, {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}],
+            },
+        ],
+    })
+
+    payload = chat_request_to_responses_payload(request)
+    items = payload["input"]
+
+    assert items[0] == {
+        "type": "message",
+        "role": "developer",
+        "content": [{"type": "input_text", "text": "Be concise."}],
+    }
+    assert items[1] == {
+        "type": "message",
+        "role": "user",
+        "content": [{"type": "input_text", "text": "Check status"}],
+    }
+    assert items[2] == {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+            {"type": "output_text", "text": "Running check"},
+            {"type": "refusal", "refusal": "partial"},
+        ],
+    }
+    assert items[3] == {
+        "type": "function_call",
+        "call_id": "call_1",
+        "name": "get_status",
+        "arguments": "{}",
+    }
+    assert items[4] == {
+        "type": "function_call_output",
+        "call_id": "call_1",
+        "output": "line 1\nline 2",
+    }
+    assert isinstance(items[4]["output"], str)
+    assert items[5] == {
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": "All systems operational."}],
+    }
+    assert items[6]["type"] == "function_call_output"
+    assert items[6]["call_id"] == "call_2"
+    assert isinstance(items[6]["output"], str)
+    assert json.loads(items[6]["output"]) == [
+        {"type": "text", "text": "img"},
+        {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}},
+    ]

@@ -396,16 +396,20 @@ def chat_tool_choice_to_responses(choice: Any) -> Any:
     return {"type": "function", "name": function.get("name")}
 
 
-def chat_content_to_responses(content: Any) -> Any:
+def chat_content_to_responses(content: Any, role: str = "user") -> Any:
     if not isinstance(content, list):
         return content or ""
+    text_type = "output_text" if role == "assistant" else "input_text"
     blocks: list[dict[str, Any]] = []
     for item in content:
         if not isinstance(item, dict):
             continue
-        if item.get("type") == "text":
-            blocks.append({"type": "input_text", "text": item.get("text", "")})
-        elif item.get("type") == "image_url":
+        item_type = item.get("type")
+        if item_type == "text":
+            blocks.append({"type": text_type, "text": item.get("text", "")})
+        elif item_type == "refusal" and role == "assistant":
+            blocks.append({"type": "refusal", "refusal": item.get("refusal", "")})
+        elif item_type == "image_url":
             image = item.get("image_url")
             url = image.get("url") if isinstance(image, dict) else image
             if url:
@@ -414,6 +418,18 @@ def chat_content_to_responses(content: Any) -> Any:
                     block["detail"] = image["detail"]
                 blocks.append(block)
     return blocks
+
+
+def _tool_output_to_text(content: Any) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        if all(isinstance(block, dict) and block.get("type") == "text" for block in content):
+            return "\n".join(str(block.get("text", "")) for block in content)
+        return _stringify(content)
+    return _stringify(content)
 
 
 def _chat_response_format_to_responses_text_format(
@@ -450,7 +466,7 @@ def chat_request_to_responses_payload(request: ChatCompletionRequest) -> dict[st
                 input_items.append({
                     "type": "message",
                     "role": "assistant",
-                    "content": chat_content_to_responses(message.content),
+                    "content": chat_content_to_responses(message.content, role="assistant"),
                 })
             for tool_call in message.tool_calls:
                 input_items.append({
@@ -464,14 +480,14 @@ def chat_request_to_responses_payload(request: ChatCompletionRequest) -> dict[st
             input_items.append({
                 "type": "function_call_output",
                 "call_id": message.tool_call_id or "",
-                "output": message.content or "",
+                "output": _tool_output_to_text(message.content),
             })
             continue
         role = "developer" if message.role == Role.SYSTEM else message.role.value
         input_items.append({
             "type": "message",
             "role": role,
-            "content": chat_content_to_responses(message.content),
+            "content": chat_content_to_responses(message.content, role=role),
         })
 
     payload: dict[str, Any] = {
