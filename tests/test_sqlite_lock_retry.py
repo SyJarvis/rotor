@@ -1,34 +1,16 @@
-"""Bounded retry of transient SQLite lock conflicts on request commits.
-
-``PRAGMA busy_timeout`` does not cover a writer whose read snapshot went stale:
-that upgrade fails immediately with the same "database is locked" text used for
-plain lock contention. Request handlers read and then write in one transaction,
-so the commit path retries those conflicts a few times.
-"""
+"""SQLite lock conflicts on commit must propagate and roll back, never silently drop writes."""
 
 import asyncio
+from unittest.mock import patch
 
 import pytest
-from sqlalchemy.exc import OperationalError, ProgrammingError
+from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from rotor import database
-
-
-class _FakeSession:
-    """Minimal AsyncSession stand-in that records commit attempts."""
-
-    def __init__(self, failures):
-        self.failures = list(failures)
-        self.commits = 0
-        self.rollbacks = 0
-
-    async def commit(self):
-        self.commits += 1
-        if self.failures:
-            raise self.failures.pop(0)
-
-    async def rollback(self):
-        self.rollbacks += 1
+from rotor.models.admin_auth import AdminUser  # noqa: F401
+from rotor.models.token import Token
 
 
 def _locked() -> OperationalError:
@@ -39,81 +21,88 @@ def _other_operational() -> OperationalError:
     return OperationalError("COMMIT", {}, Exception("no such table: tokens"))
 
 
-@pytest.fixture(autouse=True)
-def _fast_backoff(monkeypatch):
-    monkeypatch.setattr(database, "_SQLITE_LOCK_BACKOFF_SECONDS", (0.0, 0.0, 0.0))
-
-
-def test_lock_conflict_is_retried_until_it_succeeds():
-    session = _FakeSession([_locked(), _locked()])
-
-    asyncio.run(database._commit_with_lock_retry(session))
-
-    assert session.commits == 3
-    assert session.rollbacks == 2
-
-
-def test_retries_are_bounded_and_the_last_error_propagates():
-    session = _FakeSession([_locked() for _ in range(database._SQLITE_LOCK_RETRIES + 1)])
-
-    with pytest.raises(OperationalError) as raised:
-        asyncio.run(database._commit_with_lock_retry(session))
-
-    assert "database is locked" in str(raised.value)
-    assert session.commits == database._SQLITE_LOCK_RETRIES + 1
-
-
-def test_non_lock_operational_errors_are_not_retried():
-    session = _FakeSession([_other_operational()])
-
-    with pytest.raises(OperationalError) as raised:
-        asyncio.run(database._commit_with_lock_retry(session))
-
-    assert "no such table" in str(raised.value)
-    assert session.commits == 1
-    assert session.rollbacks == 0
-
-
-def test_non_operational_errors_are_not_retried():
-    session = _FakeSession([ProgrammingError("COMMIT", {}, Exception("bad statement"))])
-
-    with pytest.raises(ProgrammingError):
-        asyncio.run(database._commit_with_lock_retry(session))
-
-    assert session.commits == 1
-
-
-def test_lock_detection_ignores_unrelated_messages():
-    assert database._is_sqlite_lock_error(_locked())
-    assert not database._is_sqlite_lock_error(_other_operational())
-    assert not database._is_sqlite_lock_error(ValueError("database is locked"))
-
-
-def test_cancellation_during_backoff_is_propagated(monkeypatch):
-    # A cancelled request must not keep retrying in the background.
-    monkeypatch.setattr(database, "_SQLITE_LOCK_BACKOFF_SECONDS", (10.0, 10.0, 10.0))
-    session = _FakeSession([_locked()])
-
+@pytest.mark.parametrize("flush_before_commit", [False, True])
+def test_sqlite_lock_error_propagates_and_rolls_back_without_silent_data_loss(flush_before_commit):
     async def scenario():
-        task = asyncio.create_task(database._commit_with_lock_retry(session))
-        await asyncio.sleep(0.05)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Token.__table__.create)
+
+        try:
+            with patch.object(database, "async_session_maker", sessions):
+                dependency = database.get_db()
+                session = await anext(dependency)
+                session.add(Token(key="k-lock", name="must-not-vanish"))
+                if flush_before_commit:
+                    await session.flush()
+
+                real_commit = session.commit
+                real_rollback = session.rollback
+                commit_calls = 0
+                rollback_calls = 0
+
+                async def fail_once_then_commit():
+                    nonlocal commit_calls
+                    commit_calls += 1
+                    if commit_calls == 1:
+                        raise _locked()
+                    return await real_commit()
+
+                async def tracked_rollback():
+                    nonlocal rollback_calls
+                    rollback_calls += 1
+                    return await real_rollback()
+
+                with (
+                    patch.object(session, "commit", fail_once_then_commit),
+                    patch.object(session, "rollback", tracked_rollback),
+                ):
+                    with pytest.raises(OperationalError, match="database is locked"):
+                        await anext(dependency)
+
+                assert commit_calls == 1
+                assert rollback_calls == 1
+
+            async with sessions() as verify:
+                rows = list((await verify.scalars(select(Token.name))).all())
+            assert rows == []
+        finally:
+            await engine.dispose()
 
     asyncio.run(scenario())
-    assert session.commits == 1
 
 
-def test_failed_rollback_stops_retrying():
-    class _RollbackFails(_FakeSession):
-        async def rollback(self):
-            self.rollbacks += 1
-            raise Exception("rollback exploded")
+def test_non_lock_operational_error_propagates_and_rolls_back():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Token.__table__.create)
 
-    session = _RollbackFails([_locked()])
+        try:
+            with patch.object(database, "async_session_maker", sessions):
+                dependency = database.get_db()
+                session = await anext(dependency)
+                session.add(Token(key="k-other", name="other"))
 
-    with pytest.raises(OperationalError):
-        asyncio.run(database._commit_with_lock_retry(session))
+                commit_calls = 0
 
-    assert session.commits == 1
+                async def fail_commit():
+                    nonlocal commit_calls
+                    commit_calls += 1
+                    raise _other_operational()
+
+                with patch.object(session, "commit", fail_commit):
+                    with pytest.raises(OperationalError, match="no such table"):
+                        await anext(dependency)
+
+                assert commit_calls == 1
+
+            async with sessions() as verify:
+                rows = list((await verify.scalars(select(Token.name))).all())
+            assert rows == []
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())

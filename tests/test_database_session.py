@@ -4,10 +4,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import anyio
 from sqlalchemy import event, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import rotor.database as database
+from rotor.models.admin_auth import AdminUser  # noqa: F401
 from rotor.models.token import Token
 
 
@@ -107,6 +109,26 @@ class DatabaseSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(committed.is_set())
         self.assertEqual(await self.names(), ["committed"])
         self.assertEqual(self.engine.pool.checkedout(), 0)
+
+    async def test_cancellation_safe_finishes_inside_cancelled_anyio_scope(self):
+        completed = False
+        propagated = False
+
+        async def db_op():
+            nonlocal completed
+            await asyncio.sleep(0.01)
+            completed = True
+
+        with anyio.CancelScope() as scope:
+            scope.cancel()
+            try:
+                await database._cancellation_safe(db_op())
+            except asyncio.CancelledError:
+                propagated = True
+                raise
+
+        self.assertTrue(completed)
+        self.assertTrue(propagated)
 
     async def test_engine_factory_applies_production_sqlite_settings_per_connection(self):
         engine = database.create_database_engine(
