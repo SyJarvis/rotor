@@ -183,9 +183,9 @@ def test_successful_count_does_not_create_cooldown_or_release_other_attempt(stat
     score = state.engine.adaptive.score("model", candidate)
     assert score.observations == 0 and score.load_utility == 0.5
     assert state.engine.routing_state() == []
-    probe = state.engine.admit_attempt("model", candidate)
-    assert probe is not None and not probe.is_probe
-    state.engine.release_attempt(probe)
+    later = state.engine.admit_attempt("model", candidate)
+    assert later is not None
+    state.engine.release_attempt(later)
     state.engine.release_attempt(healthy)
     assert state.engine.adaptive.score("model", candidate).load_utility == 1
 

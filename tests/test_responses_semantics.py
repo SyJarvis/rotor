@@ -163,7 +163,7 @@ def test_truncated_responses_are_incomplete(endpoint, finish_reason, reason, str
     assert len(endpoint.sent) == 1
 
 
-@pytest.mark.parametrize("field,text", [("refusal", "cannot comply"), ("reasoning_content", "reasoning text")])
+@pytest.mark.parametrize("field,text", [("refusal", "cannot comply"), ("reasoning_content", "reasoning text"), ("reasoning", "reasoning text")])
 @pytest.mark.parametrize("stream", [False, True])
 def test_nontext_responses_output_is_preserved_without_replay(endpoint, field, text, stream):
     pytest.importorskip("openai")
@@ -215,6 +215,16 @@ def test_complex_reasoning_fails_explicitly_without_replay(endpoint):
     assert nonstream["error"]["code"] == "server_error"
     from openai.types.responses.response import Response as SDKResponse
     SDKResponse.model_validate(nonstream)
+    endpoint.sent.clear()
+    endpoint.reply["chunks"] = [{"choices": [{"delta": {"reasoning": {"encrypted": "opaque"}}}]}]
+    result = asyncio.run(endpoint.call(stream=True))
+    assert result[-1]["type"] == "response.failed"
+    assert "native Responses" in result[-1]["response"]["error"]["message"]
+    assert len(endpoint.sent) == 1
+    endpoint.accounting.record_success.assert_not_awaited()
+    nonstream = chat_response_to_responses({"model": "test-model", "id": "chat-test", "choices": [{"message": {"reasoning": {"encrypted": "opaque"}}}]})
+    assert nonstream["status"] == "failed"
+    assert nonstream["error"]["code"] == "server_error"
 
 
 def test_native_responses_stream_is_preserved(endpoint):

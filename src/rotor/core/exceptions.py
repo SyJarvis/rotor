@@ -199,7 +199,12 @@ def _parse_retry_after(value: str | None) -> float | None:
             seconds = max(0.0, deadline.timestamp() - time())
         except (TypeError, ValueError, OverflowError, OSError):
             return None
-    return seconds if math.isfinite(seconds) and seconds >= 0 else None
+    if not math.isfinite(seconds) or seconds < 0:
+        return None
+    # Providers occasionally advertise absurd delays. Anything past the plan
+    # window horizon is treated as corrupt data instead of an exile that would
+    # silently remove a healthy channel for hours.
+    return min(seconds, _PLAN_RESET_MAX_SECONDS)
 
 
 _PLAN_LIMIT_ERROR_TYPES = {"usage_limit_reached", "insufficient_quota"}
@@ -228,7 +233,9 @@ def _plan_reset_seconds(body: Any) -> float | None:
     error = body.get("error")
     if not isinstance(error, dict):
         return None
-    if error.get("code") in _ZHIPU_PLAN_LIMIT_CODES:
+    # Upstreams are inconsistent about whether error codes are strings or
+    # numbers, so normalize before matching.
+    if str(error.get("code")) in _ZHIPU_PLAN_LIMIT_CODES:
         return _PLAN_RECHECK_SECONDS
     if error.get("type") not in _PLAN_LIMIT_ERROR_TYPES:
         return None
@@ -591,6 +598,21 @@ class ChannelException(APIRouterException):
         if original_error:
             error_detail["error"]["original_error"] = original_error
         super().__init__(status_code=status_code, detail=error_detail)
+
+
+class ChannelsAtCapacity(APIRouterException):
+    """Compatible channels have no free concurrent request slots."""
+
+    def __init__(self, model: str) -> None:
+        super().__init__(
+            status_code=503,
+            detail={"error": {
+                "message": f"Channels for model '{model}' are at concurrency capacity; retry shortly",
+                "type": "server_error",
+                "code": "channels_at_capacity",
+            }},
+            headers={"Retry-After": "1"},
+        )
 
 
 class ChannelsTemporarilyUnavailable(APIRouterException):

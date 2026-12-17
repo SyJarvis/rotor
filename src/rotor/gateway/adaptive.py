@@ -5,6 +5,20 @@ from threading import RLock
 from typing import Iterable
 
 
+#: One out of every N ranked requests per model promotes a least-measured
+#: channel of the top priority tier to the head of that tier. A fixed
+#: exploration ratio is used instead of a score bonus because a cold channel's
+#: score can never catch a warm channel's (see ``AdaptiveScorer.rank``); a ratio
+#: guarantees the probe happens while leaving warm-channel ordering untouched.
+DEFAULT_PROBE_EVERY = 10
+
+#: A channel keeps being eligible for probes until it has this many outcomes.
+#: With the default 9:1 success prior, 10 observations are where the prior and
+#: the observed data carry equal weight; below that the score is still mostly a
+#: guess, so probing must continue on merit grounds rather than score grounds.
+DEFAULT_PROBE_MIN_OBSERVATIONS = 10
+
+
 @dataclass(frozen=True, slots=True)
 class AdaptiveWeights:
     """Weights used by the first, deliberately explainable routing policy."""
@@ -55,6 +69,8 @@ class AdaptiveScorer:
         prior_failures: float = 1.0,
         latency_target_ms: float = 2_000.0,
         cost_target: float = 0.01,
+        probe_every: int = DEFAULT_PROBE_EVERY,
+        probe_min_observations: int = DEFAULT_PROBE_MIN_OBSERVATIONS,
     ) -> None:
         self.weights = weights or AdaptiveWeights()
         self.ewma_alpha = ewma_alpha
@@ -62,7 +78,14 @@ class AdaptiveScorer:
         self.prior_failures = prior_failures
         self.latency_target_ms = latency_target_ms
         self.cost_target = cost_target
+        self.probe_every = max(int(probe_every), 0)
+        self.probe_min_observations = max(int(probe_min_observations), 0)
         self._stats: dict[tuple[str, int], ChannelPerformance] = {}
+        # One exploration tick per rank() call, plus a round-robin cursor so
+        # several under-measured channels take turns instead of one of them
+        # hogging every probe.
+        self._probe_ticks: dict[str, int] = {}
+        self._probe_cursor: dict[str, int] = {}
         self._lock = RLock()
 
     def configure(
@@ -128,7 +151,7 @@ class AdaptiveScorer:
         with self._lock:
             # Priority remains a hard administrative tier. ML only optimizes
             # within a tier so it cannot silently defeat operator intent.
-            return sorted(
+            ordered = sorted(
                 channels,
                 key=lambda channel: (
                     -int(getattr(channel, "priority", 0)),
@@ -139,6 +162,70 @@ class AdaptiveScorer:
                     ),
                 ),
             )
+            return self._promote_probe(model, ordered)
+
+    def _promote_probe(
+        self,
+        model: str,
+        ordered: list[object],
+    ) -> list[object]:
+        """Give an under-measured channel one slot at the head of its tier.
+
+        Scores cannot express exploration: a zero-observation channel lands
+        near the middle of the 0..1 range (default priors and default latency
+        and cost utilities), so no bonus small enough not to disturb warm
+        ordering can lift it above a healthy incumbent. Exploration is instead
+        a fixed sampling ratio per model, which bounds the traffic an
+        under-measured channel can take and cannot reorder warm channels at all.
+        """
+        if self.probe_every <= 0 or len(ordered) < 2:
+            return ordered
+        tick = self._probe_ticks.get(model, 0)
+        self._probe_ticks[model] = tick + 1
+        # The first probe lands on the probe_every-th rank() call so the
+        # process keeps its initial ordering during the first exploration
+        # window instead of sending the very first request to an unknown.
+        if (tick + 1) % self.probe_every:
+            return ordered
+        top_priority = int(getattr(ordered[0], "priority", 0))
+        candidates = [
+            channel
+            for channel in ordered
+            if int(getattr(channel, "priority", 0)) == top_priority
+            and float(getattr(channel, "weight", 1)) > 0
+            and self._observations(model, int(getattr(channel, "id")))
+            < self.probe_min_observations
+        ]
+        if not candidates:
+            return ordered
+        # A saturated channel would be rejected by admit_attempt(), which would
+        # waste the tick; wait for the next window instead.
+        idle = [
+            channel
+            for channel in candidates
+            if self._inflight(model, int(getattr(channel, "id"))) == 0
+        ]
+        if not idle:
+            return ordered
+        candidates = idle
+        cursor = self._probe_cursor.get(model, 0)
+        self._probe_cursor[model] = cursor + 1
+        probe = candidates[cursor % len(candidates)]
+        probe_id = int(getattr(probe, "id"))
+        if int(getattr(ordered[0], "id")) == probe_id:
+            return ordered
+        return [
+            probe,
+            *(channel for channel in ordered if int(getattr(channel, "id")) != probe_id),
+        ]
+
+    def _observations(self, model: str, channel_id: int) -> int:
+        stats = self._stats.get((model, channel_id))
+        return 0 if stats is None else stats.observations
+
+    def _inflight(self, model: str, channel_id: int) -> int:
+        stats = self._stats.get((model, channel_id))
+        return 0 if stats is None else stats.inflight
 
     def score(self, model: str, channel: object) -> AdaptiveScore:
         channel_id = int(getattr(channel, "id"))
@@ -156,19 +243,12 @@ class AdaptiveScorer:
                 stats.cost_ewma, self.cost_target
             )
             load_utility = 1.0 / (1.0 + stats.inflight)
-            cold_start_weight = max(float(getattr(channel, "weight", 1)), 0.0)
-            cold_start_bonus = (
-                min(cold_start_weight, 100.0) / 100_000.0
-                if stats.observations == 0
-                else 0.0
-            )
             weights = self.weights
             score = (
                 weights.success * success_probability
                 + weights.latency * latency_utility
                 + weights.cost * cost_utility
                 + weights.load * load_utility
-                + cold_start_bonus
             )
             return AdaptiveScore(
                 channel_id=channel_id,

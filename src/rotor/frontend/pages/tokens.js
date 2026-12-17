@@ -132,7 +132,7 @@ function renderRow(token) {
   return `
     <tr>
       <td><strong>${escapeHtml(token.name)}</strong> ${isDefault(token) ? `<span class="badge">${t("defaultKey")}</span>` : ""}${!token.enabled ? `<small>${t("disable")}</small>` : ""}</td>
-      <td><code class="key-cell">${escapeHtml(maskKey(token.key))}</code></td>
+      <td><code class="key-cell">${escapeHtml(token.key_hint)}</code></td>
       <td class="text-sm">${escapeHtml(formatTime(token.created_at))}</td>
       <td>
         <div class="row inline-actions">
@@ -181,7 +181,9 @@ function renderCreateModal() {
 }
 
 function renderViewModal(token) {
-  const isRevealed = Boolean(token.key && String(token.key).includes("•"));
+  // Read endpoints only expose the masked hint; the full key appears once, right after creation.
+  const fullKey = token.key;
+  const isRevealed = Boolean(fullKey);
   return `
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="tokenViewTitle">
       <div class="modal-backdrop" data-token-close></div>
@@ -210,10 +212,10 @@ function renderViewModal(token) {
           <label class="token-key-label">
             <span>${t("apiKeys")}</span>
             <div class="token-key-box">
-              <code>${escapeHtml(token.key)}</code>
-              <button type="button" class="btn-secondary btn-sm" data-copy-value="${escapeHtml(token.key)}">
+              <code>${escapeHtml(fullKey || token.key_hint)}</code>
+              ${fullKey ? `<button type="button" class="btn-secondary btn-sm" data-copy-value="${escapeHtml(fullKey)}">
                 <i data-lucide="copy"></i><span>${t("copyKey")}</span>
-              </button>
+              </button>` : ""}
             </div>
           </label>
           <footer class="modal-actions">
@@ -241,7 +243,7 @@ function renderDeleteModal(token) {
             <div class="confirm-target">
               <span class="muted">${t("deleteKeyNameLabel")}</span>
               <strong>${escapeHtml(token.name)}</strong>
-              <code class="key-cell">${escapeHtml(maskKey(token.key))}</code>
+              <code class="key-cell">${escapeHtml(token.key_hint)}</code>
             </div>
             <p class="confirm-warning">${t("deleteKeyWarning")}</p>
           </div>
@@ -374,12 +376,6 @@ function renderControlKeyDeleteModal(key) {
         </form>
       </div>
     </div>`;
-}
-
-function maskKey(key) {
-  const value = String(key || "");
-  if (value.length <= 14) return value;
-  return `${value.slice(0, 7)}••••${value.slice(-4)}`;
 }
 
 async function onCreate(event) {

@@ -115,11 +115,16 @@ def profile(user):
             "display_timezone": application_settings.get().display_timezone}
 
 
-def key_info(token, user):
-    fields = ("id", "name", "key", "user_id", "group", "owner_id", "is_base", "quota", "used_quota",
+def key_info(token, user, *, include_key=False):
+    fields = ("id", "name", "user_id", "group", "owner_id", "is_base", "quota", "used_quota",
               "allowed_channels", "allowed_models", "enabled", "expired", "expire_time", "created_at",
               "updated_at", "last_used_at", "request_count", "token_count")
-    return {**{field: utc_datetime(getattr(token, field)) for field in fields}, "is_default": token.id == user.default_token_id}
+    info = {**{field: utc_datetime(getattr(token, field)) for field in fields},
+            "key_hint": token.key_hint, "is_default": token.id == user.default_token_id}
+    if include_key:
+        # The full secret leaves the server exactly once: at creation or rotation.
+        info["key"] = token.key
+    return info
 
 
 async def validate_channels(db, channel_ids):
@@ -325,7 +330,7 @@ async def create_key(payload: KeyCreate, actor: AdminActor = Depends(require_use
     db.add(token)
     await db.commit()
     await db.refresh(token)
-    return key_info(token, user)
+    return key_info(token, user, include_key=True)
 
 
 @me_router.patch("/tokens/{token_id}")
@@ -349,7 +354,7 @@ async def rotate_key(token_id: int, actor: AdminActor = Depends(require_user_acc
     token.key = new_token_key()
     await db.commit()
     await db.refresh(token)
-    return key_info(token, await account(db, actor.user_id))
+    return key_info(token, await account(db, actor.user_id), include_key=True)
 
 
 @me_router.post("/tokens/{token_id}/default")

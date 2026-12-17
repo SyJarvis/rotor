@@ -8,7 +8,7 @@ from sqlalchemy import delete, exists, select
 from rotor.database import get_db
 from rotor.models.token import Token
 from rotor.models.admin_auth import AdminUser
-from rotor.schemas.token import TokenCreate, TokenUpdate, TokenResponse, TokenListItem
+from rotor.schemas.token import TokenCreate, TokenUpdate, TokenPublic, TokenResponse, TokenListItem
 from rotor.config import settings
 
 router = APIRouter(prefix="/tokens", tags=["tokens"])
@@ -36,7 +36,7 @@ async def list_tokens(
     return tokens
 
 
-@router.get("/{token_id}", response_model=TokenResponse)
+@router.get("/{token_id}", response_model=TokenPublic)
 async def get_token(
     token_id: int,
     db: AsyncSession = Depends(get_db),
@@ -111,7 +111,7 @@ async def generate_token(
     return new_token
 
 
-@router.put("/{token_id}", response_model=TokenResponse)
+@router.put("/{token_id}", response_model=TokenPublic)
 async def update_token(
     token_id: int,
     update: TokenUpdate,
@@ -166,7 +166,7 @@ async def delete_token(
     return None
 
 
-@router.post("/{token_id}/disable", response_model=TokenResponse)
+@router.post("/{token_id}/disable", response_model=TokenPublic)
 async def disable_token(
     token_id: int,
     db: AsyncSession = Depends(get_db),
@@ -190,7 +190,7 @@ async def disable_token(
     return token
 
 
-@router.post("/{token_id}/enable", response_model=TokenResponse)
+@router.post("/{token_id}/enable", response_model=TokenPublic)
 async def enable_token(
     token_id: int,
     db: AsyncSession = Depends(get_db),
@@ -214,7 +214,7 @@ async def enable_token(
     return token
 
 
-@router.post("/{token_id}/reset-quota", response_model=TokenResponse)
+@router.post("/{token_id}/reset-quota", response_model=TokenPublic)
 async def reset_token_quota(
     token_id: int,
     db: AsyncSession = Depends(get_db),

@@ -40,6 +40,7 @@ from rotor.gateway.fallback import (
 from rotor.models.channel import Channel
 from rotor.core.exceptions import (
     ChannelException,
+    ChannelsAtCapacity,
     ChannelsTemporarilyUnavailable,
     UpstreamOverloaded,
     UpstreamProtocolError,
@@ -66,6 +67,18 @@ class EmptyUpstreamResponse(UpstreamProtocolError):
 def _observed_error_usage(error):
     usage = getattr(error, "provider_usage", None)
     return accounting_service.extract_usage({"usage": usage}) if usage is not None else None
+
+
+async def _cancel_on_disconnect(http_request: Request, owner: asyncio.Task) -> None:
+    try:
+        while True:
+            message = await http_request.receive()
+            if message["type"] == "http.disconnect":
+                owner.cancel()
+                return
+    except RuntimeError:
+        # A Request constructed without an ASGI receive channel cannot be monitored.
+        return
 
 
 @router.post("/chat/completions", response_model=None)
@@ -193,6 +206,11 @@ async def chat_completions(
         request=request,
         protocol="openai_chat",
     )
+    disconnect_task = None
+    if not request.stream:
+        disconnect_task = asyncio.create_task(
+            _cancel_on_disconnect(http_request, asyncio.current_task())
+        )
     try:
         # The plan starts as the routed candidates; a connect failure inserts a
         # same-channel retry right behind itself so a blip never scatters the
@@ -201,13 +219,15 @@ async def chat_completions(
         connect_retry = ConnectRetry()
         attempt = -1
         fallback_reason = None
+        admission_rejections = []
         while True:
             attempt += 1
             if attempt >= len(plan):
                 break
             channel = plan[attempt]
-            admission = routing_engine.admit_attempt(request.model, channel)
+            admission, rejection = routing_engine.admit_attempt_with_reason(request.model, channel)
             if admission is None:
+                admission_rejections.append(rejection)
                 continue
             attempt_context = AttemptContext.start(
                 attempt,
@@ -375,7 +395,16 @@ async def chat_completions(
             finally:
                 if not streaming_response_returned:
                     admission.engine.release_attempt(admission)
+    except asyncio.CancelledError:
+        if not streaming_response_returned:
+            await conversation_store.finish(
+                conversation_handle, "cancelled", int((time.time() - start_time) * 1000)
+            )
+        raise
     finally:
+        if disconnect_task is not None:
+            disconnect_task.cancel()
+            await asyncio.gather(disconnect_task, return_exceptions=True)
         # Close the client unless a streaming response took ownership of it.
         # This covers non-streaming requests and streaming requests whose
         # make_request() failed on every candidate (the generator that would
@@ -388,6 +417,8 @@ async def chat_completions(
         conversation_handle, "failed", int((time.time() - start_time) * 1000)
     )
     if last_error is None:
+        if "capacity" in admission_rejections:
+            raise ChannelsAtCapacity(request.model)
         wait, plan_limited = routing_engine.cooldown_outlook(request.model, candidates)
         raise ChannelsTemporarilyUnavailable(request.model, wait, plan_limited=plan_limited)
     # The official upstream answered: forward its reply verbatim instead of

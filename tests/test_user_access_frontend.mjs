@@ -7,7 +7,7 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 async function setup(page, { admin = false, denied = false, models = null } = {}) {
   const nodes = new Map(), events = {}, calls = [], notices = [], copies = [];
   let actor = { id: 7, user_id: 7, username: 'me', role: admin ? 'admin' : 'user', default_token_id: 9 };
-  const tokens = [{ id: 9, name: 'base', key: 'masked', enabled: true, is_default: true, allowed_models: [] }, { id: 10, name: 'other', key: 'masked', enabled: true }];
+  const tokens = [{ id: 9, name: 'base', key_hint: 'sk-abcd\u2022\u2022\u2022\u2022wxyz', enabled: true, is_default: true, allowed_models: [] }, { id: 10, name: 'other', key_hint: 'sk-efgh\u2022\u2022\u2022\u2022stuv', enabled: true }];
   const node = (id) => {
     if (!nodes.has(id)) nodes.set(id, { id, value: '', disabled: false, dataset: {}, listeners: {}, elements: {}, classList: { add() {}, remove() {} }, textContent: '',
       set innerHTML(html) { this.html = html; for (const match of html.matchAll(/\bid="([^"]+)"/g)) node(match[1]); }, get innerHTML() { return this.html || ''; },
@@ -20,6 +20,9 @@ async function setup(page, { admin = false, denied = false, models = null } = {}
     if (path === '/api/me') return { ...actor };
     if (path.endsWith('/default')) { actor = { ...actor, default_token_id: Number(path.split('/').at(-2)) }; return actor; }
     if (path.endsWith('/rotate')) return { ...tokens[0], key: 'new-secret' };
+    if ((path === '/api/me/tokens' || path === '/api/admin/tokens') && options.method === 'POST') {
+      return { ...tokens[1], id: 11, key: 'sk-created-secret-value', key_hint: 'sk-crea\u2022\u2022\u2022\u2022alue' };
+    }
     if (path === '/api/me/tokens' || path === '/api/admin/tokens') return tokens;
     if (path === '/api/admin/mcp-control-keys') return [];
     if (path === '/api/admin/users' && options.method === 'POST') return { id: 8, ...body };
@@ -51,6 +54,32 @@ test('ordinary key page requests only personal endpoints and identifies default 
   await h.page.onClick(h.target('data-token-rename', 9)); assert.deepEqual(h.calls.find(({ options }) => options.method === 'PATCH').body, { name: 'renamed' });
   await h.page.onClick(h.target('data-token-toggle', 9));
   assert.deepEqual(h.calls.filter(({ options }) => options.method === 'PATCH').map(({ body }) => body), [{ name: 'renamed' }, { enabled: false }], 'renaming or disabling a key with no model permissions must not rewrite its restrictions');
+});
+
+test('key list renders the masked hint and viewing a stored key never offers the full secret', async () => {
+  const h = await setup('tokens');
+  const html = h.node('tokens').innerHTML;
+  assert.match(html, /sk-abcd\u2022\u2022\u2022\u2022wxyz/);
+  assert.doesNotMatch(html, /masked/);
+  await h.page.onClick(h.target('data-token-view', 9));
+  const view = h.node('tokens').innerHTML;
+  assert.match(view, /sk-abcd\u2022\u2022\u2022\u2022wxyz/);
+  assert.doesNotMatch(view, /data-copy-value/);
+  assert.equal(h.copies.length, 0);
+});
+
+test('a newly created key is shown and copied once, then only the hint remains', async () => {
+  const h = await setup('tokens');
+  await h.page.onClick(h.target('data-token-create-open'));
+  const form = h.node('tokenCreateForm');
+  form.elements = { name: { value: 'fresh' } };
+  await form.listeners.submit({ preventDefault() {}, currentTarget: form });
+  assert.deepEqual(h.copies, ['sk-created-secret-value']);
+  assert.match(h.node('tokens').innerHTML, /sk-created-secret-value/);
+  await h.page.onClick(h.target('data-token-close'));
+  const reloaded = h.node('tokens').innerHTML;
+  assert.doesNotMatch(reloaded, /sk-created-secret-value/);
+  assert.match(reloaded, /sk-abcd\u2022\u2022\u2022\u2022wxyz/);
 });
 
 test('admin starts with own default key and may explicitly switch to all keys and control-key management', async () => {

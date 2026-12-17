@@ -24,6 +24,12 @@ def _normalize_extra(value: Dict[str, Any]) -> Dict[str, Any]:
     if contains_credentials(value):
         raise ValueError("OAuth credentials cannot be stored in extra")
     normalized = normalize_scope_config(value)
+    vllm_xargs = normalized.get("vllm_xargs")
+    if vllm_xargs is not None and not isinstance(vllm_xargs, dict):
+        raise ValueError("extra.vllm_xargs must be an object")
+    return_token_ids = normalized.get("return_token_ids")
+    if return_token_ids is not None and not isinstance(return_token_ids, bool):
+        raise ValueError("extra.return_token_ids must be a boolean")
     capabilities = normalized.get("capabilities")
     if capabilities is not None and (
         not isinstance(capabilities, list)
@@ -290,7 +296,7 @@ class ChannelCooldownState(BaseModel):
     model: str
     channel_id: int
     channel_name: Optional[str] = None
-    phase: str = Field(description="cooldown or probe")
+    phase: str = Field(description="cooldown")
     remaining_seconds: int = Field(ge=0)
     cooldown_seconds: float = Field(ge=0)
     known_channel: bool = True

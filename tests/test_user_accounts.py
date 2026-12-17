@@ -106,10 +106,13 @@ def test_new_account_base_default_and_personal_permissions():
             keys=(await h.client.get('/api/me/tokens')).json()
             assert len(keys)==1 and keys[0]['is_default']
             assert datetime.fromisoformat(keys[0]['created_at']).utcoffset() == timedelta(0)
+            assert 'key' not in keys[0] and keys[0]['key_hint'].startswith('sk-')
+            async with h.sessions() as db:
+                base_key=(await db.get(Token,keys[0]['id'])).key
             assert (await h.client.post('/api/me/tokens',json={'name':'bad','owner_id':h.admin.id})).status_code==422
             assert (await h.client.post('/api/me/tokens',json={'name':'bad','allowed_channels':[2]})).status_code==403
             assert (await h.client.post('/api/me/tokens',json={'name':'bad','quota':2000})).status_code==403
-            assert (await h.client.get('/v1/models',headers={'Authorization':f"Bearer {keys[0]['key']}"})).json()['data'][0]['id']=='alias'
+            assert (await h.client.get('/v1/models',headers={'Authorization':f"Bearer {base_key}"})).json()['data'][0]['id']=='alias'
     run(scenario())
 
 

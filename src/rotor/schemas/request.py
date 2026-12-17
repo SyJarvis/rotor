@@ -65,6 +65,8 @@ class ChatCompletionRequest(BaseModel):
     stream: Optional[bool] = False
     tools: Optional[List[Tool]] = None
     parallel_tool_calls: Optional[bool] = None
+    vllm_xargs: Optional[Dict[str, Any]] = None
+    return_token_ids: Optional[bool] = None
     tool_choice: Optional[Union[Literal["none", "auto", "required"], Dict]] = None
     user: Optional[str] = None
     # Preserve protocol-native fields when an Anthropic request is routed to

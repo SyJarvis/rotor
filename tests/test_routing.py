@@ -166,7 +166,7 @@ def test_routing_state_only_reports_active_cooldowns() -> None:
     assert engine.routing_state() == [], "expired cooldown without a probe is routable"
 
     admission = engine.admit_attempt("model", channel)
-    assert admission is not None and not admission.is_probe
+    assert admission is not None
     assert engine.routing_state() == []
 
     admission.provider_succeeded = True
@@ -210,7 +210,7 @@ def test_clear_cooldown_cannot_be_retripped_by_inflight_release() -> None:
 
     engine.mark_unavailable("model", channel, cooldown_seconds=0)
     admission = engine.admit_attempt("model", channel)
-    assert admission is not None and not admission.is_probe
+    assert admission is not None
     engine.mark_unavailable("model", channel, cooldown_seconds=60)
 
     assert engine.clear_cooldown("model", 1) == ["model"]

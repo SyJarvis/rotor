@@ -50,10 +50,10 @@ def test_expired_cooldown_allows_normal_admissions_without_a_probe(state):
     now[0] += 5
     for _ in range(3):
         assert engine.route([first], "model").candidates == [first]
-        assert not engine.diagnose([first], "model")[0]["recovery_probe_eligible"]
+        assert engine.diagnose([first], "model")[0]["routable"]
         assert engine.available_native_channel_ids([first], "model", "openai_chat", set()) == {first.id}
     permit = engine.admit_attempt("model", first)
-    assert permit is not None and not permit.is_probe
+    assert permit is not None
     assert engine.admit_attempt("model", first) is not None
     assert engine.routing_state() == []
 
@@ -73,14 +73,14 @@ def test_stale_candidate_lists_obey_channel_capacity_after_cooldown(state):
     assert "concurrency_limit" in engine.diagnose([first], "model")[0]["reasons"]
     admitted[0].provider_succeeded = True
     engine.release_attempt(admitted[0])
-    assert not engine.admit_attempt("model", first).is_probe
+    assert engine.admit_attempt("model", first) is not None
 
 
 def test_channel_capacity_is_shared_between_models_but_not_channels(state):
     engine, _, first = state
     second = channel(2)
     normal = [engine.admit_attempt("healthy", first) for _ in range(3)]
-    assert all(permit is not None and not permit.is_probe for permit in normal)
+    assert all(permit is not None for permit in normal)
     fourth = engine.admit_attempt("a", first)
     assert fourth is not None
     assert engine.admit_attempt("b", first) is None
@@ -98,7 +98,7 @@ def test_success_releases_without_accounting_or_recovery_state(state):
     engine.release_attempt(permit)
     assert engine.adaptive.score("model", first).load_utility == 1
     assert engine.adaptive.score("model", first).observations == 0
-    assert not engine.admit_attempt("model", first).is_probe
+    assert engine.admit_attempt("model", first) is not None
 
 
 @pytest.mark.parametrize("observed", [False, True])
@@ -117,7 +117,7 @@ def test_cancelled_healthy_attempt_does_not_start_cooldown(state):
     engine, _, first = state
     permit = engine.admit_attempt("model", first)
     engine.release_attempt(permit)
-    assert not engine.admit_attempt("model", first).is_probe
+    assert engine.admit_attempt("model", first) is not None
 
 
 @pytest.mark.parametrize("retry_after", [0, 17])
@@ -132,7 +132,7 @@ def test_new_failure_survives_older_success_or_release(state, retry_after):
         assert engine.admit_attempt("model", first) is None
         now[0] += retry_after
     next_permit = engine.admit_attempt("model", first)
-    assert next_permit is not None and not next_permit.is_probe
+    assert next_permit is not None
     engine.release_attempt(permit)
     assert not next_permit.released
 
@@ -165,12 +165,12 @@ def test_busy_attempt_preserves_new_known_retry_after(state):
     assert engine.route([first], "model").retry_after_seconds == 120
 
 
-def test_incompatible_or_disabled_channel_is_not_probe_eligible(state):
+def test_incompatible_or_disabled_channel_is_not_routable(state):
     engine, _, first = state
     engine.mark_unavailable("model", first, 0)
-    assert not engine.diagnose([first], "model", {"responses_native"})[0]["recovery_probe_eligible"]
+    assert not engine.diagnose([first], "model", {"responses_native"})[0]["routable"]
     first.enabled = False
-    assert not engine.diagnose([first], "model")[0]["recovery_probe_eligible"]
+    assert not engine.diagnose([first], "model")[0]["routable"]
 
 
 def test_observation_and_release_each_finish_inflight_at_most_once(state):

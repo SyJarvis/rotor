@@ -669,15 +669,25 @@ def responses_response_to_chat(response: dict[str, Any], model: str) -> dict[str
     }
 
 
+def chat_reasoning_text(payload: dict[str, Any]) -> str | None:
+    """Return mappable reasoning text from provider chat extensions."""
+    for field in ("reasoning_content", "reasoning"):
+        value = payload.get(field)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
 def unsupported_chat_reasoning_fields(payload: dict[str, Any]) -> list[str]:
     """Identify provider reasoning extensions without a Responses mapping."""
+    mappable = {"reasoning_content", "reasoning"}
     return [
         field for field in (
             "reasoning_content", "reasoning", "reasoning_details",
             "thinking", "thinking_content",
         )
         if payload.get(field)
-        and not (field == "reasoning_content" and isinstance(payload[field], str))
+        and not (field in mappable and isinstance(payload[field], str))
     ]
 
 
@@ -692,7 +702,7 @@ def chat_response_to_responses(response: dict[str, Any]) -> dict[str, Any]:
     status = "incomplete" if incomplete_reason else "completed"
     unsupported_reasoning = unsupported_chat_reasoning_fields(message)
     output: list[dict[str, Any]] = []
-    reasoning = message.get("reasoning_content")
+    reasoning = chat_reasoning_text(message)
     if isinstance(reasoning, str) and reasoning:
         output.append({
             "id": f"rs_{uuid.uuid4().hex[:24]}",

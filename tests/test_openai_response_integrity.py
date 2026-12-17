@@ -253,6 +253,14 @@ def test_nonstream_rejects_empty_message_or_explicit_nonassistant_role(message):
         validate_chat_response({"choices": [{"message": message, "finish_reason": "stop"}]})
 
 
+@pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
+def test_nonstream_reasoning_only_message_is_valid(field):
+    body = {"choices": [{"index": 0, "message": {"role": "assistant", field: "step"}, "finish_reason": "stop"}]}
+    assert validate_chat_response(body) is body
+    with pytest.raises(UpstreamProtocolError, match="assistant message"):
+        validate_chat_response({"choices": [{"index": 0, "message": {"role": "assistant"}, "finish_reason": "stop"}]})
+
+
 @pytest.mark.parametrize("finish", ["error", "unknown", " "])
 def test_unknown_or_empty_finish_never_becomes_chat_or_responses_success(finish):
     with pytest.raises(UpstreamProtocolError, match="finish reason"):
