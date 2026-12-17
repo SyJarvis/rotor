@@ -73,7 +73,7 @@ def validate_chat_response(response, *, secret=None):
                  "Missing converted tool id or name")
         arguments = tool["function"].get("arguments")
         try:
-            value = json.loads(arguments) if isinstance(arguments, str) else arguments
+            value = json.loads(arguments or "{}") if isinstance(arguments, str) else arguments
         except (ValueError, TypeError):
             raise UpstreamProtocolError("Invalid converted tool input JSON") from None
         _require(isinstance(value, dict), "Converted tool input must be an object")
@@ -118,7 +118,7 @@ class ChatStreamIntegrity:
         for tool in self.tools.values():
             _require(bool(tool["id"]) and bool(tool["name"]), "Incomplete converted tool call")
             try:
-                value = json.loads(tool["arguments"])
+                value = json.loads(tool["arguments"] or "{}")
             except (ValueError, TypeError):
                 raise UpstreamProtocolError("Truncated converted tool input JSON") from None
             _require(isinstance(value, dict), "Converted tool input must be an object")
@@ -165,8 +165,9 @@ class NativeMessageStream:
                 _require(index in self.open_blocks, "Anthropic content event has no open block")
                 if kind == "content_block_stop":
                     if index in self.tool_json:
+                        raw = self.tool_json[index]
                         try:
-                            self.blocks[index]["input"] = json.loads(self.tool_json[index])
+                            self.blocks[index]["input"] = {} if raw == "" else json.loads(raw)
                         except (ValueError, TypeError):
                             raise UpstreamProtocolError("Truncated Anthropic tool input JSON") from None
                     _validate_block(self.blocks[index])
