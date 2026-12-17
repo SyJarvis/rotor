@@ -17,7 +17,7 @@ const channel = {
 // observable without waiting on wall-clock time.
 async function mount({
   language, routingResponses, routingError = null, timers = [],
-  failReset = null, confirmResult = true,
+  failReset = null, confirmResult = true, channels = [channel],
 }) {
   let html = '';
   let renders = 0;
@@ -59,7 +59,7 @@ async function mount({
         if (failReset) throw new Error(failReset);
         return { channel_id: 1, released: ['gpt-5.6-terra'] };
       }
-      return [channel];
+      return channels;
     },
     t: (key) => window.ROTOR_UI_CONFIG.locales[language][key] ?? key,
     escapeHtml: (value) => String(value ?? '')
@@ -363,4 +363,11 @@ test('hidden pages pause polling and refresh when visible again', async () => {
   await page.setHidden(true);
   await page.setHidden(false);
   assert.equal(page.requests.length, before + 1, 'visibility events do not restart an unloaded page');
+});
+
+test('provider filter options escape HTML special characters', async () => {
+  const xssProvider = '"><script>alert(1)</script>';
+  const html = await render('en', [], { channels: [{ ...channel, type: xssProvider }] });
+  assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
+  assert.match(html, /<option value="&quot;&gt;&lt;script&gt;alert\(1\)&lt;\/script&gt;"\s*>&quot;&gt;&lt;script&gt;alert\(1\)&lt;\/script&gt;<\/option>/);
 });

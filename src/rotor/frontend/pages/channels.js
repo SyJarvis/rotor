@@ -980,7 +980,7 @@ export function render() {
       </div>
       <select class="select" id="chFilterProvider">
         <option value="">${t("allProviders") || "All providers"}</option>
-        ${providers.map((p) => `<option value="${p}" ${state.filter.provider === p ? "selected" : ""}>${p}</option>`).join("")}
+        ${providers.map((p) => `<option value="${escapeHtml(p)}" ${state.filter.provider === p ? "selected" : ""}>${escapeHtml(p)}</option>`).join("")}
       </select>
       <select class="select" id="chFilterStatus">
         <option value="">${t("allStatus") || "All status"}</option>
