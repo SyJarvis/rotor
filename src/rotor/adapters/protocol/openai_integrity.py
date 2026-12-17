@@ -38,7 +38,7 @@ _FINISH_REASON_ALIASES = {
     "spii": "content_filter", "image_safety": "content_filter",
 }
 _FINISH_REASONS = set(_FINISH_REASON_ALIASES.values())
-_MESSAGE_FIELDS = {"content", "tool_calls", "function_call", "refusal", "audio", "reasoning_content"}
+_MESSAGE_FIELDS = {"content", "tool_calls", "function_call", "refusal", "audio", "reasoning_content", "reasoning"}
 
 
 def _provider_usage(payload, *, strict=False, upstream_status=None):

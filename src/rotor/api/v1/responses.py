@@ -21,6 +21,7 @@ from rotor.api.v1.chat import (
 from rotor.adapters.factory import AdapterFactory
 from rotor.adapters.protocol.responses import (
     OpenAIResponsesAdapter,
+    chat_reasoning_text,
     chat_response_to_responses,
     responses_required_capabilities,
     responses_request_to_chat,
@@ -153,7 +154,7 @@ class ResponsesStreamTransform:
                 "Upstream reasoning output requires a native Responses channel"
             )
         events: list[dict[str, Any]] = []
-        reasoning = delta.get("reasoning_content")
+        reasoning = chat_reasoning_text(delta)
         if isinstance(reasoning, str) and reasoning:
             if self.reasoning_item_id is None:
                 self.reasoning_item_id = f"rs_{uuid.uuid4().hex[:24]}"

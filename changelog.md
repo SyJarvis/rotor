@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — Responses 转换兼容 Chat 上游 reasoning 字段
+
+- [Responses 转换](src/rotor/adapters/protocol/responses.py) 将 Chat Completions 上游返回的字符串 `reasoning` 字段与 `reasoning_content` 同等映射为 Responses 的 reasoning 输出，流式与非流式一致生效，不再误报 "Upstream reasoning output requires a native Responses channel"；复杂或加密的 reasoning 负载仍保持显式失败。上游完整性校验（[openai_integrity.py](src/rotor/adapters/protocol/openai_integrity.py)）的消息白名单同步放行 `reasoning`，非流式仅含 reasoning 的消息不再被误判无效，空消息仍拒绝。回归见 [test_responses_semantics.py](tests/test_responses_semantics.py)。
+
 ## Unreleased — 渠道冷却状态可见
 
 - [路由引擎](src/rotor/gateway/routing.py) 新增 `routing_state()`：以 `(model, channel_id)` 粒度返回仍限制路由的冷却与恢复探针快照，仅包含未到期冷却或探针占用中的条目，重启即清零。
