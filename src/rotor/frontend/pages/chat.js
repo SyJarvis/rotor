@@ -1029,12 +1029,22 @@ async function sendMessage() {
   if (status?.account_available === false) { toast(t("chatAccountUnavailable"), "warning"); return; }
   const settings = validateSettings(); if (!settings) return;
   const conversation = ensureConversation(), outbound = [...pendingAttachments];
+  if (!conversation) { toast(t("chatServiceUnavailable"), "error"); return; }
   const operation = { controller: new AbortController(), conversation, assistantMessage: null, inserted: false, session: owner };
   generation = operation; setGenerating(true);
   try {
     await persistDraft(true);
-    const canonical = await store.flush(conversation.id);
+    let canonical = await store.flush(conversation.id);
     if (generation !== operation) return;
+    if (!canonical) {
+      const fresh = normalize(await store.get(conversation.id));
+      if (generation !== operation) return;
+      conversations = conversations.map((item) => item.id === conversation.id ? fresh : item);
+      conversation.messages = fresh.messages; conversation.revision = fresh.revision; conversation.title = fresh.title;
+      canonical = await store.flush(conversation.id);
+      if (generation !== operation) return;
+    }
+    if (!canonical) throw new Error(t("chatServiceUnavailable"));
     const response = await fetch("/api/chat/completions", {
       method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", ...adminCsrfHeaders() },
       body: JSON.stringify({ conversation_id: conversation.id, expected_revision: canonical.revision, settings, message: { content, attachments: outbound.map(({ id }) => ({ id })) } }), signal: operation.controller.signal,
@@ -1138,10 +1148,17 @@ export async function load() {
     if (!listLoaded) {
       const [summaries, modelResult] = await Promise.all([store.list(), api("/api/chat/models")]);
       if (epoch !== loadEpoch || !pageLoaded) return;
-      status = modelResult; models = [...new Set(status.models || [])]; conversations = summaries.map(normalize); listLoaded = true;
+      status = modelResult; models = [...new Set(status.models || [])]; conversations = summaries.map(normalize);
       if (conversations.length) {
-        activeId = conversations[0].id; const fresh = normalize(await store.get(activeId)); conversations[0] = fresh;
-      } else await createConversation();
+        activeId = conversations[0].id;
+        const fresh = normalize(await store.get(activeId));
+        if (epoch !== loadEpoch || !pageLoaded) return;
+        conversations[0] = fresh;
+      } else {
+        await createConversation();
+        if (epoch !== loadEpoch || !pageLoaded) return;
+      }
+      listLoaded = true;
     }
     if (epoch !== loadEpoch || !pageLoaded) return;
     if (composerConversationId !== activeId) await restoreComposer();
