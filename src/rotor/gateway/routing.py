@@ -403,17 +403,18 @@ class RoutingEngine:
             # not just the one that happened to hit the error first.
             targets += [entry for entry in (channel.models or []) if entry != model]
         with self._lock:
+            now = self._now()
             for target in targets:
                 key = (target, channel.id)
                 state = self._cooldowns.get(key)
-                if state is None:
+                if state is None or state.deadline <= now:
                     self._cooldowns[key] = _Cooldown(
-                        self._now() + cooldown_seconds,
+                        now + cooldown_seconds,
                         cooldown_seconds=cooldown_seconds,
                         reason=reason,
                     )
                 else:
-                    deadline = self._now() + cooldown_seconds
+                    deadline = now + cooldown_seconds
                     if deadline > state.deadline:
                         state.cooldown_seconds = cooldown_seconds
                     state.deadline = max(state.deadline, deadline)

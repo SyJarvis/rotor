@@ -101,6 +101,20 @@ def test_transient_mark_extending_plan_cooldown_keeps_reason():
     assert engine.clear_cooldown(None, channel.id, reason="plan_limit") == ["glm-6"]
 
 
+def test_expired_plan_limit_cooldown_replaced_by_later_transient_mark():
+    clock = [100.0]
+    engine = RoutingEngine(clock=lambda: clock[0])
+    channel = _channel(["glm-6"])
+    engine.mark_unavailable("glm-6", channel, 60, reason="plan_limit")
+    clock[0] = 161.0
+    engine.mark_unavailable("glm-6", channel, 30, reason="transient")
+    wait, plan_limited = engine.cooldown_outlook("glm-6", [channel])
+    assert wait == 30
+    assert plan_limited is False
+    assert engine.clear_cooldown(None, channel.id, reason="plan_limit") == []
+    assert _cooling_models(engine, channel, ["glm-6"]) == ["glm-6"]
+
+
 def test_apply_usage_cools_and_lifts_plan_limit_only():
     from rotor.gateway.routing import routing_engine as engine
 

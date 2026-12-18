@@ -121,10 +121,14 @@ async def fetch_zhipu_usage(client: httpx.AsyncClient, channel) -> ChannelUsageR
         raise ZhipuQuotaError("Channel is not a Zhipu API-key channel")
     host = zhipu_quota_host(channel.base_url)
     headers = {"Authorization": channel.key, "Accept": "application/json"}
+    has_org = False
     for name, value in ((channel.extra or {}).get("headers") or {}).items():
-        if name.lower() in ("bigmodel-organization", "bigmodel-project"):
+        lowered = name.lower()
+        if lowered in ("bigmodel-organization", "bigmodel-project"):
             headers[name] = value
-    if headers.get("bigmodel-organization"):
+            if lowered == "bigmodel-organization":
+                has_org = bool(value)
+    if has_org:
         host += QUOTA_PATH + "?type=2"
     else:
         host += QUOTA_PATH

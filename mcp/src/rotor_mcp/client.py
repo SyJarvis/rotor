@@ -260,6 +260,13 @@ class RotorControlClient:
                 "Rotor Control API is unavailable"
             ) from exc
 
+        if status_code >= 400:
+            try:
+                payload = self._decode_payload(bytes(content))
+            except InvalidControlAPIResponse:
+                payload = {}
+            raise self._map_api_error(status_code, payload)
+
         payload = self._decode_payload(bytes(content))
         if not 200 <= status_code < 300:
             raise self._map_api_error(status_code, payload)
@@ -280,16 +287,54 @@ class RotorControlClient:
         return payload
 
     @staticmethod
+    def _format_detail(detail: Any) -> str | None:
+        if isinstance(detail, str):
+            text = detail.strip()
+            return text[:500] if text else None
+        if isinstance(detail, list):
+            parts: list[str] = []
+            for item in detail:
+                if isinstance(item, dict):
+                    msg = item.get("msg")
+                    loc = item.get("loc")
+                    if isinstance(msg, str) and msg.strip():
+                        if isinstance(loc, list) and loc:
+                            loc_str = ".".join(str(part) for part in loc)
+                            parts.append(f"{loc_str}: {msg.strip()}")
+                        else:
+                            parts.append(msg.strip())
+                    else:
+                        parts.append(json.dumps(item, ensure_ascii=False))
+                elif isinstance(item, str) and item.strip():
+                    parts.append(item.strip())
+                elif item is not None:
+                    parts.append(str(item))
+            text = "; ".join(parts)
+            return text[:500] if text else None
+        if isinstance(detail, dict) and detail:
+            return json.dumps(detail, ensure_ascii=False)[:500]
+        return None
+
+    @staticmethod
     def _map_api_error(
         status_code: int,
         payload: dict[str, Any],
     ) -> ControlAPIError:
         error = payload.get("error")
         if not isinstance(error, dict):
+            detail_message = RotorControlClient._format_detail(
+                payload.get("detail")
+            )
+            message = (
+                f"Rotor Control API returned HTTP {status_code}: "
+                f"{detail_message}"
+                if detail_message
+                else f"Rotor Control API returned HTTP {status_code}"
+            )
             return ControlAPIError(
                 status_code=status_code,
                 code="control_api_error",
-                message=f"Rotor Control API returned HTTP {status_code}",
+                message=message[:500],
                 retryable=status_code in {429, 502, 503, 504},
             )
 

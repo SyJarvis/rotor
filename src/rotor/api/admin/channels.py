@@ -1,6 +1,7 @@
 import time
 from types import SimpleNamespace
 from typing import List, Literal
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -87,6 +88,22 @@ class ChannelTestResponse(BaseModel):
     capability_ok: bool | None = None
     probe_model: str | None = None
     error: str | None = None
+
+
+def _url_origin(url: str) -> tuple[str, str, int | None]:
+    parsed = urlsplit(url.strip())
+    scheme = (parsed.scheme or "").lower()
+    hostname = (parsed.hostname or "").lower()
+    try:
+        port = parsed.port
+    except ValueError:
+        return ("", "", None)
+    if port is None:
+        if scheme == "http":
+            port = 80
+        elif scheme == "https":
+            port = 443
+    return (scheme, hostname, port)
 
 
 def _safe_upstream_error_text(
@@ -355,6 +372,14 @@ async def probe_models(
         )
 
     overrides = payload.model_dump(exclude_none=True) if payload else {}
+    if "base_url" in overrides:
+        saved_origin = _url_origin(channel.base_url)
+        override_origin = _url_origin(overrides["base_url"])
+        if not override_origin[0] or not override_origin[1] or override_origin != saved_origin:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Changing base_url origin is not allowed with a saved API key; save the channel or supply a new key",
+            )
     provider_type = overrides.get("type", channel.type)
     protocol = overrides.get("protocol", channel.protocol)
     extra = overrides.get("extra", channel.extra) or {}

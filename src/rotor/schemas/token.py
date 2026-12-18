@@ -1,6 +1,12 @@
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, field_validator
 from typing import Optional, List
-from datetime import datetime
+from datetime import datetime, timezone
+
+
+def utc_datetime(value: Optional[datetime]) -> Optional[datetime]:
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+    return value
 
 
 class TokenBase(BaseModel):
@@ -13,6 +19,8 @@ class TokenBase(BaseModel):
     allowed_channels: Optional[List[int]] = Field(None, description="Allowed channel IDs")
     enabled: bool = Field(default=True, description="Enable status")
     expire_time: Optional[datetime] = Field(None, description="Expiration time")
+
+    _normalize_expiry = field_validator("expire_time")(utc_datetime)
 
 
 class TokenCreate(TokenBase):
@@ -31,6 +39,8 @@ class TokenUpdate(BaseModel):
     enabled: Optional[bool] = None
     expired: Optional[bool] = None
     expire_time: Optional[datetime] = None
+
+    _normalize_expiry = field_validator("expire_time")(utc_datetime)
 
 
 class TokenPublic(BaseModel):

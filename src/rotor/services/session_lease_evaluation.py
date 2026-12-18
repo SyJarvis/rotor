@@ -241,7 +241,11 @@ async def evaluate_session_leases(
     fallback_request_count = int(attempt_row.fallback_request_count or 0)
     fallback_success_count = int(attempt_row.fallback_success_count or 0)
 
-    continuation_count = event_counts["renewed"] + event_counts["migrated"]
+    renewed_continuations = max(
+        event_counts["renewed"],
+        lease_applied_decisions,
+    )
+    continuation_count = renewed_continuations + event_counts["migrated"]
     blocking_reasons = _evaluation_blockers(
         routing_decision_count=len(routing_features),
         stable_session_decision_count=stable_session_decisions,

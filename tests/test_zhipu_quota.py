@@ -151,6 +151,35 @@ def test_fetch_uses_bare_key_and_reports_business_errors():
     asyncio.run(client.aclose())
 
 
+def test_fetch_appends_type_2_for_mixed_case_organization_header():
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["org"] = request.headers.get("bigmodel-organization")
+        return httpx.Response(
+            200,
+            json=_payload([{"type": "TOKENS_LIMIT", "unit": 3, "percentage": 5}]),
+        )
+
+    channel = SimpleNamespace(
+        type="zhipu",
+        auth_type="api_key",
+        base_url="https://open.bigmodel.cn/api/coding/paas/v4",
+        key="test-key",
+        extra={"headers": {"Bigmodel-Organization": "org-123"}},
+    )
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            usage = await fetch_zhipu_usage(client, channel)
+        assert usage.primary.used_percent == 5
+
+    asyncio.run(exercise())
+    assert seen["url"] == "https://open.bigmodel.cn/api/monitor/usage/quota/limit?type=2"
+    assert seen["org"] == "org-123"
+
+
 _NO_SUBSCRIPTION = {"code": 500, "success": False, "msg": "当前用户不存在coding plan", "data": None}
 
 
