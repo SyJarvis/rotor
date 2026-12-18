@@ -244,6 +244,14 @@
               <span data-i18n="extra">附加配置 JSON</span>
               <textarea name="extra" placeholder='{"headers":{"x-opencode-session":"session-id"}}'></textarea>
             </label>
+            <label class="span-2">
+              <span class="row" style="justify-content:space-between;align-items:center;gap:8px">
+                <span data-i18n="tariffs">计费标准 JSON（可选）</span>
+                <button type="button" class="btn-secondary btn-tiny" id="fillTariffTemplateBtn" data-i18n="fillTariffTemplate">填入示例模板</button>
+              </span>
+              <textarea id="chTariffs" name="tariffs" placeholder='{"*":{"version":"v1","currency":"USD","rates":{"input":1.5,"output":6.0}}}' spellcheck="false"></textarea>
+              <small class="muted text-sm" data-i18n="tariffsHint">按模型配置版本化费率（每百万 Token），支持阶梯（tiers）与分时/星期（periods）。留空则不配置计费。</small>
+            </label>
             <label class="check">
               <input name="enabled" type="checkbox" checked>
               <span data-i18n="enabled">启用</span>

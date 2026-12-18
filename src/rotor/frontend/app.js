@@ -166,6 +166,7 @@ document.getElementById("channelForm")?.elements.protocol.addEventListener("chan
 document.getElementById("closeChannelModal")?.addEventListener("click", () => {
   channels.closeForm();
 });
+document.getElementById("fillTariffTemplateBtn")?.addEventListener("click", channels.fillTariffTemplate);
 
 /* ---------- settings modal ---------- */
 const settings = initSettings({
@@ -266,7 +267,7 @@ document.getElementById("channelForm")?.addEventListener("submit", async (event)
   refreshIcons(submitBtn);
   try {
     const form = new FormData(formElement);
-    const extra = parseJson(form.get("extra"), {});
+    const extra = channels.mergeTariffsIntoExtra(formElement, parseJson(form.get("extra"), {}));
     const oauth = channels.usesOAuth(formElement);
     if (!oauth && channelEditState.authType === "oauth" && !form.get("key")?.trim()) {
       throw new Error(t("apiKeyRequired"));
@@ -295,6 +296,7 @@ document.getElementById("channelForm")?.addEventListener("submit", async (event)
     channelEditState.id = null;
     channelEditState.authType = "api_key";
     channelEditState.authStatus = null;
+    channelEditState.tariffs = undefined;
     channels.changeCredentialType(formElement);
     finishGeneration = channels.authGeneration();
     if (current === "channels") await channels.load();

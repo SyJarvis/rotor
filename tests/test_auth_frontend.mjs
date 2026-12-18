@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const authSource = await readFile(new URL('../src/rotor/frontend/auth.js', import.meta.url), 'utf8');
 const configSource = await readFile(new URL('../src/rotor/frontend/config.js', import.meta.url), 'utf8');
 
-async function environment({ networkFails = false, status = 200, importFails = false, language = 'zh-CN', mustChangePassword = false, href = 'http://localhost/', registrationError = null } = {}) {
+async function environment({ networkFails = false, logoutFails = false, status = 200, importFails = false, language = 'zh-CN', mustChangePassword = false, href = 'http://localhost/', registrationError = null } = {}) {
   const nodes = new Map(); let activeElement;
   function element(id = '') {
     const classes = new Set(), listeners = new Map();
@@ -53,7 +53,8 @@ async function environment({ networkFails = false, status = 200, importFails = f
   };
   let reloads = 0, imports = 0, failImport = importFails;
   const importPaths = [];
-  const window = { addEventListener() {}, location: { href, pathname: new URL(href).pathname, reload() { reloads++; } } };
+  const windowListeners = new Map();
+  const window = { addEventListener(name, callback) { windowListeners.set(name, callback); }, location: { href, pathname: new URL(href).pathname, reload() { reloads++; } } };
   window.history = { replaceState(_state, _title, url) { window.cleanUrl = url; window.location.href = new URL(url, window.location.href).href; } };
   vm.runInNewContext(configSource, { window });
   const requests = [];
@@ -61,6 +62,7 @@ async function environment({ networkFails = false, status = 200, importFails = f
     fetch: async (path, options) => {
       requests.push({ path, options });
       if (networkFails) throw new TypeError('Failed to fetch');
+      if (path === '/api/auth/logout' && logoutFails) throw new TypeError('Failed to fetch');
       if (path === '/api/auth/register' && registrationError) return { ok: false, status: 400, json: async () => ({ detail: registrationError }) };
       if (path === '/api/auth/register') return { ok: true, json: async () => ({ id: 8, username: 'new-user', role: 'user', must_change_password: false }) };
       if (path === '/api/auth/login' || path === '/api/auth/change-password') return { ok: true, json: async () => ({ id: 7, username: 'test-user', role: 'user', must_change_password: false }) };
@@ -76,7 +78,7 @@ async function environment({ networkFails = false, status = 200, importFails = f
     },
   });
   await module.link(() => new vm.SyntheticModule(['setActor', 'endSession'], function () { this.setExport('setActor', (value) => { window.ROTOR_ACTOR = value; }); this.setExport('endSession', () => { window.ROTOR_ACTOR = null; }); }, { context })); await module.evaluate();
-  return { module, document, window, requests, importPaths, get: (id) => nodes.get(id), get imports() { return imports; }, get reloads() { return reloads; }, get activeElement() { return activeElement; }, allowImport() { failImport = false; }, allowRegistration() { registrationError = null; } };
+  return { module, document, window, requests, importPaths, dispatch: (name) => windowListeners.get(name)?.(), get: (id) => nodes.get(id), get imports() { return imports; }, get reloads() { return reloads; }, get activeElement() { return activeElement; }, allowImport() { failImport = false; }, allowRegistration() { registrationError = null; } };
 }
 
 test('module startup failure is distinct from service failure, keeps loaded false, and offers reload without clearing session', async () => {
@@ -242,4 +244,12 @@ test('security deep link survives sign-in and registration while root registrati
   const login = await environment({ status: 401, href });
   login.get('adminLoginForm').elements.username.value = 'test-user'; login.get('adminLoginForm').elements.password.value = 'test-password';
   await login.get('adminLoginForm').submit(); assert.equal(login.window.location.href, href);
+});
+
+test('logout still reloads the page when POST /api/auth/logout fails with a network error', async () => {
+  const h = await environment({ logoutFails: true });
+  await assert.doesNotReject(() => h.dispatch('rotorlogout'));
+  assert.ok(h.requests.some(({ path, options }) => path === '/api/auth/logout' && options.method === 'POST'));
+  assert.equal(h.window.ROTOR_ACTOR, null);
+  assert.equal(h.reloads, 1);
 });

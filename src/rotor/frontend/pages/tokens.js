@@ -25,14 +25,15 @@ let state = {
 export async function load() {
   const container = document.getElementById("tokens");
   skeletonRows(container, 3, 4);
+  const current = ++epoch;
   try {
-    const current = ++epoch;
     const [tokens, controls, profile] = await Promise.all([api(endpoint()), allKeys() ? api("/api/admin/mcp-control-keys") : Promise.resolve([]), !allKeys() ? api("/api/me") : Promise.resolve(null)]);
     if (current !== epoch) return;
     state.tokens = tokens; state.controlKeys = controls;
     if (profile) setActor({ ...actor(), default_token_id: profile.default_token_id });
     render();
   } catch (e) {
+    if (current !== epoch || e?.name === "AbortError") return;
     container.innerHTML = `<div class="empty-state"><i data-lucide="alert-circle"></i><h3>${escapeHtml(e.message)}</h3></div>`;
     refreshIcons(container);
   }
