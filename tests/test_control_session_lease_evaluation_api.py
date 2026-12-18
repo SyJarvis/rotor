@@ -426,6 +426,94 @@ def test_session_lease_evaluation_reports_empty_and_invalid_windows() -> None:
     asyncio.run(exercise())
 
 
+def test_session_lease_evaluation_counts_lease_applied_renewals_without_renewed_events() -> None:
+    async def exercise() -> None:
+        start = datetime(2026, 8, 19, tzinfo=timezone.utc)
+        end = start + timedelta(days=1)
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as setup_db:
+            setup_db.add_all([
+                _routing(
+                    request_id="req-renew-1",
+                    model="model-a",
+                    created_at=start + timedelta(hours=1),
+                    session_source="codex-session-id",
+                    preferred_channel_id=1,
+                    lease_used=True,
+                ),
+                _routing(
+                    request_id="req-renew-2",
+                    model="model-a",
+                    created_at=start + timedelta(hours=2),
+                    session_source="codex-session-id",
+                    preferred_channel_id=1,
+                    lease_used=True,
+                ),
+                _routing(
+                    request_id="req-renew-3",
+                    model="model-a",
+                    created_at=start + timedelta(hours=3),
+                    session_source="codex-session-id",
+                    preferred_channel_id=1,
+                    lease_used=True,
+                ),
+                _routing(
+                    request_id="req-migrate",
+                    model="model-a",
+                    created_at=start + timedelta(hours=4),
+                    session_source="codex-session-id",
+                    preferred_channel_id=1,
+                    lease_used=False,
+                ),
+            ])
+            setup_db.add_all([
+                _lease_event(
+                    event_id=1,
+                    request_id="req-assign",
+                    event_type="assigned",
+                    reason="first_success",
+                    created_at=start + timedelta(minutes=30),
+                ),
+                _lease_event(
+                    event_id=2,
+                    request_id="req-migrate",
+                    event_type="migrated",
+                    reason="leased_channel_unavailable",
+                    created_at=start + timedelta(hours=4),
+                ),
+            ])
+            await setup_db.commit()
+
+        app = _control_app(sessions, scopes={"usage:read"})
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            response = await client.get(
+                "/api/control/v1/usage/session-leases",
+                params={
+                    "start_time": start.isoformat(),
+                    "end_time": end.isoformat(),
+                    "model": "model-a",
+                },
+                headers={"Authorization": "Bearer read-token"},
+            )
+        await engine.dispose()
+
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert data["lease_applied_decision_count"] == 3
+        assert data["lease_event_counts"]["renewed"] == 0
+        assert data["lease_event_counts"]["migrated"] == 1
+        assert data["continuation_count"] == 4
+        assert data["migration_rate"] == pytest.approx(0.25)
+
+    asyncio.run(exercise())
+
+
 def _control_app(
     sessions,
     *,
