@@ -263,3 +263,117 @@ def test_record_success_persists_usage_v2_cache_facts() -> None:
     assert ledger.total_cost == pytest.approx(144 / 1_000_000)
     assert ledger.tariff_snapshot["unit"] == "per_million_tokens"
     assert ledger.total_tokens == 105
+
+
+def test_streaming_usage_preserves_reasoning_and_audio_tokens_and_persists_ledger() -> None:
+    class FakeDb:
+        def __init__(self) -> None:
+            self.added = []
+
+        def add(self, value) -> None:
+            self.added.append(value)
+
+        async def execute(self, statement) -> None:
+            pass
+
+    svc = AccountingService()
+    acc = StreamingUsageAccumulator()
+
+    acc.observe(svc.extract_usage({
+        "usage": {
+            "prompt_tokens": 200,
+            "completion_tokens": 0,
+            "prompt_tokens_details": {
+                "cached_tokens": 50,
+                "audio_tokens": 35,
+            },
+        }
+    }))
+    acc.observe(svc.extract_usage({
+        "usage": {
+            "completion_tokens": 80,
+            "completion_tokens_details": {
+                "reasoning_tokens": 45,
+                "audio_tokens": 20,
+            },
+        }
+    }))
+    acc.observe(svc.extract_usage({
+        "usage": {
+            "completion_tokens": 120,
+            "completion_tokens_details": {
+                "reasoning_tokens": 60,
+                "audio_tokens": 15,
+            },
+        }
+    }))
+
+    result = acc.to_usage_data(svc)
+
+    assert result.prompt_tokens == 200
+    assert result.completion_tokens == 120
+    assert result.total_tokens == 320
+    assert result.cached_tokens == 50
+    assert result.uncached_input_tokens == 150
+    assert result.input_audio_tokens == 35
+    assert result.reasoning_tokens == 60
+    assert result.output_audio_tokens == 20
+
+    token = SimpleNamespace(
+        id=1,
+        user_id="user-1",
+        request_count=0,
+        token_count=0,
+        used_quota=0,
+        quota=None,
+        enabled=True,
+        last_used_at=None,
+    )
+    channel = SimpleNamespace(
+        id=2,
+        type="openai",
+        protocol="openai",
+        extra={},
+    )
+    db = FakeDb()
+
+    asyncio.run(svc.record_success(
+        db,
+        request_id="req-stream-reasoning-audio",
+        conversation_id="session-2",
+        request_protocol="openai_chat",
+        token=token,
+        channel=channel,
+        model="gpt-audio-reasoning",
+        provider_model="gpt-audio-reasoning",
+        usage=result,
+        latency_ms=250,
+        client_ip="127.0.0.1",
+    ))
+
+    _, ledger = db.added
+    assert ledger.reasoning_tokens == 60
+    assert ledger.input_audio_tokens == 35
+    assert ledger.output_audio_tokens == 20
+
+
+def test_streaming_usage_input_audio_only_triggers_input_snapshot() -> None:
+    svc = AccountingService()
+    acc = StreamingUsageAccumulator()
+
+    acc.observe(svc.extract_usage({
+        "usage": {
+            "prompt_tokens_details": {"audio_tokens": 18},
+        }
+    }))
+    acc.observe(svc.extract_usage({
+        "usage": {
+            "completion_tokens": 10,
+            "completion_tokens_details": {"reasoning_tokens": 4, "audio_tokens": 6},
+        }
+    }))
+
+    result = acc.to_usage_data(svc)
+    assert result.input_audio_tokens == 18
+    assert result.reasoning_tokens == 4
+    assert result.output_audio_tokens == 6
