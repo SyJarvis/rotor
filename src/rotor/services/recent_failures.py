@@ -82,12 +82,10 @@ async def list_recent_failures(
         predicates.append(RequestAttempt.error_category == category)
     if excluded_agent_run_id is not None:
         predicates.append(
-            ~(
-                (RequestAttempt.request_origin == "rotor_agent")
-                & (
-                    RequestAttempt.agent_run_id
-                    == excluded_agent_run_id
-                )
+            or_(
+                RequestAttempt.request_origin != "rotor_agent",
+                RequestAttempt.agent_run_id.is_(None),
+                RequestAttempt.agent_run_id != excluded_agent_run_id,
             )
         )
 

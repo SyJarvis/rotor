@@ -272,3 +272,72 @@ def test_recent_failures_status_group_includes_statusless_samples() -> None:
         ]
 
     asyncio.run(exercise())
+
+
+def test_recent_failures_keeps_agent_failures_without_run_id_when_excluding_self() -> None:
+    async def exercise() -> None:
+        now = datetime.now(timezone.utc)
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as db:
+            agent_without_run = _attempt(
+                request_id="req-agent-no-run",
+                category="timeout",
+                started_at=now,
+                agent_run_id=None,
+            )
+            agent_without_run.request_origin = "rotor_agent"
+            db.add_all([
+                agent_without_run,
+                _attempt(
+                    request_id="req-agent-self",
+                    category="timeout",
+                    started_at=now,
+                    agent_run_id="run-self",
+                ),
+            ])
+            await db.commit()
+
+        app = FastAPI()
+        app.add_exception_handler(
+            ControlAPIException,
+            control_api_exception_handler,
+        )
+        app.include_router(router, prefix="/api/control/v1")
+
+        async def override_db():
+            async with sessions() as db:
+                yield db
+
+        app.dependency_overrides[get_db] = override_db
+        app.dependency_overrides[get_control_auth_config] = lambda: (
+            ControlAuthConfig(
+                token="read-token",
+                scopes=frozenset({"request_trace:read"}),
+                actor_id="admin-1",
+                client_id="rotor-mcp",
+            )
+        )
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            response = await client.get(
+                "/api/control/v1/failures",
+                headers={
+                    "Authorization": "Bearer read-token",
+                    "X-Agent-Run-Id": "run-self",
+                },
+            )
+        await engine.dispose()
+
+        assert response.status_code == 200
+        groups = response.json()["data"]
+        assert len(groups) == 1
+        assert groups[0]["group"]["category"] == "timeout"
+        assert groups[0]["count"] == 1
+        assert groups[0]["sample_request_ids"] == ["req-agent-no-run"]
+
+    asyncio.run(exercise())
