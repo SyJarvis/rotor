@@ -4,7 +4,8 @@ import test from 'node:test';
 import vm from 'node:vm';
 const sources = Object.fromEntries(await Promise.all(['tokens', 'users'].map(async (name) => [name, await readFile(new URL(`../src/rotor/frontend/pages/${name}.js`, import.meta.url), 'utf8')])));
 const tick = () => new Promise((resolve) => setImmediate(resolve));
-async function setup(page, { admin = false, denied = false, models = null } = {}) {
+function deferred() { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
+async function setup(page, { admin = false, denied = false, models = null, intercept = () => undefined } = {}) {
   const nodes = new Map(), events = {}, calls = [], notices = [], copies = [];
   let actor = { id: 7, user_id: 7, username: 'me', role: admin ? 'admin' : 'user', default_token_id: 9 };
   const tokens = [{ id: 9, name: 'base', key_hint: 'sk-abcd\u2022\u2022\u2022\u2022wxyz', enabled: true, is_default: true, allowed_models: [] }, { id: 10, name: 'other', key_hint: 'sk-efgh\u2022\u2022\u2022\u2022stuv', enabled: true }];
@@ -16,6 +17,8 @@ async function setup(page, { admin = false, denied = false, models = null } = {}
   };
   const api = async (path, options = {}) => {
     const body = options.body ? JSON.parse(options.body) : null; calls.push({ path, options, body });
+    const intercepted = intercept(path, options);
+    if (intercepted !== undefined) return await intercepted;
     if (denied) throw Object.assign(new Error('Forbidden'), { status: 403 });
     if (path === '/api/me') return { ...actor };
     if (path.endsWith('/default')) { actor = { ...actor, default_token_id: Number(path.split('/').at(-2)) }; return actor; }
@@ -39,6 +42,7 @@ async function setup(page, { admin = false, denied = false, models = null } = {}
   await module.link((specifier) => { const names = specifier.includes('api.js') ? ['api', 'copyText'] : specifier.includes('session') ? ['isAdmin', 'actor', 'setActor'] : specifier.includes('i18n') ? ['t'] : ['escapeHtml', 'formatTime', 'skeletonRows', 'refreshIcons', 'toast']; return new vm.SyntheticModule(names, function () { names.forEach((name) => this.setExport(name, bindings[name])); }, { context }); });
   await module.evaluate(); await module.namespace.load();
   return { page: module.namespace, node, calls, notices, copies, get actor() { return actor; },
+    end() { events.sessionended?.(); },
     target(attribute, value = '') { const key = attribute.slice(5).replace(/-([a-z])/g, (_, char) => char.toUpperCase()); const button = { dataset: { [key]: String(value) }, disabled: false }; return { closest(selector) { return selector === `[${attribute}]` ? button : null; } }; },
     async submit(values) { const form = node('userForm'); form.elements = Object.fromEntries(Object.entries(values).map(([name, value]) => [name, { value, checked: value === true }])); await form.listeners.submit({ preventDefault() {}, currentTarget: form }); },
   };
@@ -93,6 +97,50 @@ test('admin starts with own default key and may explicitly switch to all keys an
 test('forbidden personal key response shows failure without falling back to admin endpoints', async () => {
   const h = await setup('tokens', { denied: true }); assert.match(h.node('tokens').innerHTML, /Forbidden/);
   assert.ok(h.calls.every(({ path }) => path.startsWith('/api/me')));
+});
+
+test('stale token load failure does not overwrite newer scope results', async () => {
+  const late = deferred(); let delay = false;
+  const h = await setup('tokens', {
+    admin: true,
+    intercept: (path) => delay && path === '/api/me/tokens' ? late.promise : undefined,
+  });
+  delay = true;
+  const staleLoad = h.page.load();
+  await tick();
+  h.node('tokenScope').listeners.change({ target: { value: 'all' } });
+  await tick();
+  const allScopeHtml = h.node('tokens').innerHTML;
+  assert.match(allScopeHtml, /mcp-control-key-section/);
+  late.reject(new Error('stale personal load failed'));
+  await staleLoad;
+  assert.equal(h.node('tokens').innerHTML, allScopeHtml);
+  assert.doesNotMatch(h.node('tokens').innerHTML, /stale personal load failed/);
+});
+
+test('sessionended and AbortError do not write an error view into #tokens', async () => {
+  const inflight = deferred(); let mode = 'normal';
+  const h = await setup('tokens', {
+    intercept: (path) => {
+      if (path !== '/api/me/tokens') return undefined;
+      if (mode === 'hang') return inflight.promise;
+      if (mode === 'abort') return Promise.reject(Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }));
+      return undefined;
+    },
+  });
+  mode = 'hang';
+  const pending = h.page.load();
+  await tick();
+  h.end();
+  h.node('tokens').innerHTML = '';
+  inflight.reject(new Error('network failed after logout'));
+  await pending;
+  assert.equal(h.node('tokens').innerHTML, '');
+
+  mode = 'abort';
+  h.node('tokens').innerHTML = 'BEFORE ABORT';
+  await h.page.load();
+  assert.equal(h.node('tokens').innerHTML, 'BEFORE ABORT');
 });
 
 test('ordinary accounts cannot load user management or trigger administrative mutations', async () => {
