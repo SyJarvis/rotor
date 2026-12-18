@@ -366,6 +366,7 @@ class ProtocolConverter:
         request_model: str,
         chunk_id: str,
         tool_indexes: Optional[Dict[int, int]] = None,
+        usage_state: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         Convert Anthropic streaming event to OpenAI format.
@@ -374,6 +375,7 @@ class ProtocolConverter:
             stream_event: Anthropic streaming event
             request_model: The model name from the request
             chunk_id: The chunk ID to use
+            usage_state: Optional mutable dict tracking usage across stream events
 
         Returns:
             OpenAI format chunk dictionary, or None for events that don't map
@@ -394,9 +396,12 @@ class ProtocolConverter:
                     "finish_reason": None,
                 }]
             }
-            usage = (stream_event.get("message") or {}).get("usage") or {}
-            if usage:
-                chunk["usage"] = _anthropic_usage_to_openai(usage)
+            usage = (stream_event.get("message") or {}).get("usage")
+            if isinstance(usage, dict):
+                if usage_state is not None:
+                    usage_state.update(usage)
+                if usage:
+                    chunk["usage"] = _anthropic_usage_to_openai(usage)
             return chunk
 
         # Handle content_block_start (tool_use start)
@@ -501,12 +506,13 @@ class ProtocolConverter:
                 "stop_sequence": "stop",
                 "tool_use": "tool_calls",
             }
-            delta = stream_event.get("delta", {})
-            finish_reason = stop_reason_map.get(
-                delta.get("stop_reason", "end_turn"),
-                "stop",
-            )
-            usage = stream_event.get("usage") or {}
+            delta = stream_event.get("delta") or {}
+            raw_stop_reason = delta.get("stop_reason")
+            if isinstance(raw_stop_reason, str) and raw_stop_reason:
+                finish_reason = stop_reason_map.get(raw_stop_reason, "stop")
+            else:
+                finish_reason = None
+            usage = stream_event.get("usage")
 
             chunk = {
                 "id": chunk_id,
@@ -519,8 +525,14 @@ class ProtocolConverter:
                     "finish_reason": finish_reason,
                 }]
             }
-            if usage:
-                chunk["usage"] = _anthropic_usage_to_openai(usage)
+            if isinstance(usage, dict):
+                if usage_state is not None:
+                    usage_state.update(usage)
+                    effective_usage = usage_state
+                else:
+                    effective_usage = usage
+                if effective_usage:
+                    chunk["usage"] = _anthropic_usage_to_openai(effective_usage)
             return chunk
 
         # Ignore other event types

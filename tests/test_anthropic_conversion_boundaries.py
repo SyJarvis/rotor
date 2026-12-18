@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from rotor.adapters.factory import AdapterFactory
+from rotor.adapters.protocol.anthropic_integrity import ChatStreamIntegrity as AnthropicChatStreamIntegrity
 from rotor.adapters.protocol.converter import ProtocolConverter
 from rotor.adapters.protocol.responses import chat_request_to_responses_payload
 from rotor.api.v1.anthropic import (
@@ -448,3 +449,83 @@ def test_empty_tool_arguments_accepted_and_truncated_json_rejected():
     bad_chat_stream.feed({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
     with pytest.raises(UpstreamProtocolError, match="Truncated converted tool input JSON"):
         bad_chat_stream.finish()
+
+
+def test_anthropic_chat_stream_integrity_allows_compatible_gateway_quirks():
+    tracker = AnthropicChatStreamIntegrity()
+    tracker.feed({
+        "choices": [{
+            "index": 0,
+            "delta": {
+                "role": "assistant",
+                "tool_calls": [{
+                    "index": 0,
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": None},
+                }],
+            },
+            "finish_reason": "",
+        }],
+    })
+    assert tracker.finish_reason is None
+    tracker.feed({
+        "choices": [{
+            "index": 0,
+            "delta": {
+                "tool_calls": [{
+                    "index": 0,
+                    "function": {"arguments": '{"q":"ok"}'},
+                }],
+            },
+            "finish_reason": None,
+        }],
+    })
+    tracker.feed({
+        "choices": [{
+            "index": 0,
+            "delta": {},
+            "finish_reason": "tool_calls",
+        }],
+    })
+    tracker.feed({
+        "choices": [{
+            "index": 0,
+            "delta": {"role": "assistant", "content": ""},
+            "finish_reason": None,
+        }],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+    })
+    tracker.finish()
+
+
+@pytest.mark.parametrize(
+    "trailing_delta",
+    [
+        {"content": "extra text"},
+        {"tool_calls": [{"index": 0, "function": {"arguments": "{}"}}]},
+    ],
+)
+def test_anthropic_chat_stream_integrity_rejects_real_content_after_finish(trailing_delta):
+    tracker = AnthropicChatStreamIntegrity()
+    tracker.feed({"choices": [{"index": 0, "delta": {"content": "done"}, "finish_reason": "stop"}]})
+    with pytest.raises(UpstreamProtocolError, match="Content after converted stream termination"):
+        tracker.feed({"choices": [{"index": 0, "delta": trailing_delta, "finish_reason": None}]})
+
+
+def test_anthropic_chat_stream_integrity_rejects_non_string_tool_arguments():
+    tracker = AnthropicChatStreamIntegrity()
+    with pytest.raises(UpstreamProtocolError, match="Invalid converted tool argument delta"):
+        tracker.feed({
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "tool_calls": [{
+                        "index": 0,
+                        "id": "call_1",
+                        "function": {"name": "lookup", "arguments": 123},
+                    }],
+                },
+                "finish_reason": None,
+            }],
+        })

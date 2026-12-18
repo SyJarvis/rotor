@@ -674,6 +674,142 @@ def test_anthropic_message_start_preserves_input_usage() -> None:
     assert chunk["usage"]["prompt_tokens"] == 42
 
 
+def test_anthropic_stream_merges_message_start_usage_into_message_delta() -> None:
+    usage_state: dict[str, object] = {}
+    start_chunk = ProtocolConverter.anthropic_stream_to_openai(
+        {
+            "type": "message_start",
+            "message": {
+                "id": "msg_1",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-test",
+                "content": [],
+                "stop_reason": None,
+                "usage": {
+                    "input_tokens": 120,
+                    "output_tokens": 0,
+                    "cache_read_input_tokens": 300,
+                    "cache_creation_input_tokens": 80,
+                },
+            },
+        },
+        "claude-test",
+        "chunk-id",
+        usage_state=usage_state,
+    )
+    final_chunk = ProtocolConverter.anthropic_stream_to_openai(
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+            "usage": {"output_tokens": 45},
+        },
+        "claude-test",
+        "chunk-id",
+        usage_state=usage_state,
+    )
+
+    assert start_chunk is not None
+    assert final_chunk is not None
+    assert final_chunk["choices"][0]["finish_reason"] == "stop"
+    assert final_chunk["usage"]["prompt_tokens"] == 500
+    assert final_chunk["usage"]["completion_tokens"] == 45
+    assert final_chunk["usage"]["total_tokens"] == 545
+    assert final_chunk["usage"]["prompt_tokens_details"]["cached_tokens"] == 300
+    assert final_chunk["usage"]["prompt_tokens_details"]["cache_write_tokens"] == 80
+
+
+def test_anthropic_adapter_stream_convert_merges_usage_state() -> None:
+    import httpx
+    from rotor.adapters.protocol.anthropic import AnthropicAdapter
+
+    events = [
+        {
+            "type": "message_start",
+            "message": {
+                "id": "msg_stream",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-test",
+                "content": [],
+                "stop_reason": None,
+                "usage": {
+                    "input_tokens": 100,
+                    "output_tokens": 0,
+                    "cache_read_input_tokens": 250,
+                },
+            },
+        },
+        {
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "text", "text": ""},
+        },
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "text_delta", "text": "hello"},
+        },
+        {"type": "content_block_stop", "index": 0},
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+            "usage": {"output_tokens": 30},
+        },
+        {"type": "message_stop"},
+    ]
+    sse_body = "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events)
+    channel = SimpleNamespace(
+        id=1,
+        name="anthropic",
+        type="anthropic",
+        protocol="anthropic",
+        key="test-key",
+        base_url="https://api.anthropic.com/v1",
+        model_mapping={},
+        extra={},
+    )
+    request = ChatCompletionRequest.model_validate({
+        "model": "claude-test",
+        "messages": [{"role": "user", "content": "hi"}],
+        "stream": True,
+    })
+
+    async def exercise():
+        async with httpx.AsyncClient() as client:
+            adapter = AnthropicAdapter(channel, client)
+            response = httpx.Response(
+                200,
+                content=sse_body,
+                headers={"content-type": "text/event-stream"},
+            )
+            return [chunk async for chunk in adapter.stream_convert_response(response, request)]
+
+    chunks = asyncio.run(exercise())
+    final_chunk = chunks[-1]
+    assert final_chunk["choices"][0]["finish_reason"] == "stop"
+    assert final_chunk["usage"]["prompt_tokens"] == 350
+    assert final_chunk["usage"]["completion_tokens"] == 30
+    assert final_chunk["usage"]["total_tokens"] == 380
+    assert final_chunk["usage"]["prompt_tokens_details"]["cached_tokens"] == 250
+
+
+def test_anthropic_stream_message_delta_null_stop_reason_maps_to_none() -> None:
+    chunk = ProtocolConverter.anthropic_stream_to_openai(
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": None, "stop_sequence": None},
+            "usage": {"output_tokens": 5},
+        },
+        "claude-test",
+        "chunk-id",
+    )
+
+    assert chunk is not None
+    assert chunk["choices"][0]["finish_reason"] is None
+    assert chunk["usage"]["completion_tokens"] == 5
+
+
 def test_internal_request_round_trips_to_anthropic_provider_format() -> None:
     source = AnthropicMessageRequest.model_validate({
         "model": "claude-test",

@@ -41,6 +41,12 @@ _FINISH_REASONS = set(_FINISH_REASON_ALIASES.values())
 _MESSAGE_FIELDS = {"content", "tool_calls", "function_call", "refusal", "audio", "reasoning_content", "reasoning"}
 
 
+def _normalize_finish_reason(finish_reason):
+    if not isinstance(finish_reason, str):
+        return None
+    return _FINISH_REASON_ALIASES.get(finish_reason.strip().lower())
+
+
 def _provider_usage(payload, *, strict=False, upstream_status=None):
     usage = payload.get("usage") if isinstance(payload, dict) else None
     if usage is None:
@@ -126,9 +132,10 @@ def validate_chat_response(payload, *, expected_choices=None, upstream_status=No
         if not isinstance(index, int) or isinstance(index, bool) or index < 0 or index in indices:
             _fail("Invalid Chat completion choice index", upstream_status=upstream_status, payload=payload)
         indices.add(index)
-        finish_reason = choice.get("finish_reason")
-        if not isinstance(finish_reason, str) or finish_reason not in _FINISH_REASONS:
+        finish_reason = _normalize_finish_reason(choice.get("finish_reason"))
+        if finish_reason is None:
             _fail("Chat completion has a missing or unsupported finish reason", upstream_status=upstream_status, payload=payload)
+        choice["finish_reason"] = finish_reason
     return payload
 
 
@@ -230,10 +237,7 @@ class ChatStreamIntegrity:
                     choice["finish_reason"] = None
                 self.choices.setdefault(index, None)
             else:
-                canonical = (
-                    _FINISH_REASON_ALIASES.get(finish_reason.strip().lower())
-                    if isinstance(finish_reason, str) else None
-                )
+                canonical = _normalize_finish_reason(finish_reason)
                 if canonical is None:
                     raw = finish_reason.strip().lower() if isinstance(finish_reason, str) else ""
                     if raw == "error":

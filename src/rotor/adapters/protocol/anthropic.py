@@ -83,6 +83,7 @@ class AnthropicAdapter(AnthropicCompatibleAdapter):
 
         tracker = NativeMessageStream(secret=self.channel.key)
         tool_indexes: dict[int, int] = {}
+        usage_state: dict[str, Any] = {}
         try:
             async for event in iter_anthropic_sse(response, secret=self.channel.key):
                 tracker.feed(event)
@@ -90,7 +91,11 @@ class AnthropicAdapter(AnthropicCompatibleAdapter):
                     yield event
                     continue
                 openai_chunk = ProtocolConverter.anthropic_stream_to_openai(
-                    event, request.model, chunk_id, tool_indexes=tool_indexes
+                    event,
+                    request.model,
+                    chunk_id,
+                    tool_indexes=tool_indexes,
+                    usage_state=usage_state,
                 )
                 if openai_chunk:
                     yield openai_chunk
