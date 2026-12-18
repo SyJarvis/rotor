@@ -11,10 +11,22 @@ const log = (model, id = 1) => ({ id, model, channel_id: 7, total_tokens: 3, suc
 async function environment({ admin = true, intercept = () => undefined } = {}) {
   const nodes = new Map(), events = {}, intervals = new Map(), calls = [], destroyed = [];
   let nextTimer = 1, html = '';
+  const document = { activeElement: null, getElementById: id => nodes.get(id) || null, addEventListener(name, callback) { (events[name] ||= []).push(callback); } };
   const container = {};
   Object.defineProperty(container, 'innerHTML', {
     get: () => html,
-    set(value) { html = value; nodes.clear(); nodes.set('logs', container); for (const match of value.matchAll(/id="([^"]+)"/g)) nodes.set(match[1], { listeners: {}, addEventListener(name, callback) { this.listeners[name] = callback; } }); },
+    set(value) {
+      html = value; nodes.clear(); nodes.set('logs', container); document.activeElement = null;
+      for (const match of value.matchAll(/id="([^"]+)"/g)) {
+        const id = match[1];
+        nodes.set(id, {
+          id, listeners: {}, selectionStart: null, selectionEnd: null,
+          addEventListener(name, callback) { this.listeners[name] = callback; },
+          focus() { document.activeElement = this; },
+          setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; },
+        });
+      }
+    },
   });
   nodes.set('logs', container);
   const result = (url) => {
@@ -33,13 +45,13 @@ async function environment({ admin = true, intercept = () => undefined } = {}) {
     skeletonRows: node => { node.innerHTML = 'LOADING'; }, refreshIcons() {}, toast() {}, renderStackedBar() {}, isAvailable: () => false, destroyChart: key => destroyed.push(key),
     TIME_RANGES: [], createTimeRange: () => ({ key: 'today', label: 'Today', bucket: 'hour', query: 'range=today', startDate: '2026-10-09', endDate: '2026-10-09' }), dateInTimezone: () => '2026-10-09', expectedRangeBuckets: () => [],
   };
-  const context = vm.createContext({ document: { getElementById: id => nodes.get(id) || null, addEventListener(name, callback) { (events[name] ||= []).push(callback); } }, URLSearchParams, Date, Set, AbortController,
+  const context = vm.createContext({ document, URLSearchParams, Date, Set, AbortController,
     setInterval(callback) { const id = nextTimer++; intervals.set(id, callback); return id; }, clearInterval: id => intervals.delete(id), setTimeout, clearTimeout });
   const module = new vm.SourceTextModule(source, { context });
   const namesFor = { api: ['api'], session: ['isAdmin'], i18n: ['t'], ui: ['escapeHtml', 'badge', 'formatNumber', 'formatTimeInTimezone', 'skeletonRows', 'refreshIcons', 'toast'], charts: ['renderStackedBar', 'isAvailable', 'destroyChart'], periods: ['TIME_RANGES', 'bucketKey', 'bucketLabel', 'createCustomTimeRange', 'createTimeRange', 'dateInTimezone', 'expectedRangeBuckets'] };
   await module.link(specifier => { const key = Object.keys(namesFor).find(name => specifier.includes(`/${name}.js`)); const names = namesFor[key]; return new vm.SyntheticModule(names, function () { for (const name of names) this.setExport(name, bindings[name] || (() => {})); }, { context }); });
   await module.evaluate();
-  return { page: module.namespace, calls, destroyed, get html() { return html; }, container,
+  return { page: module.namespace, calls, destroyed, document, node: id => nodes.get(id) || null, get html() { return html; }, container,
     async scope(value) { for (const callback of events.change) callback({ target: { id: 'logsReportScope', value } }); await flush(); },
     async end() { for (const callback of events.sessionended) callback(); await flush(); },
     startPoll() { nodes.get('logAutoRefresh').listeners.change({ target: { checked: true } }); },
@@ -122,4 +134,24 @@ test('ordinary logs use only personal routes and retain an active request failur
   const h = await environment({ admin: false, intercept: url => url.startsWith('/api/me/logs?') ? Promise.reject(new Error('personal request failed')) : undefined });
   await h.page.load(); assert.ok(h.calls.every(({ url }) => url.startsWith('/api/me')));
   assert.match(h.html, /personal request failed/);
+});
+
+test('debounced log search render preserves focus and caret selection on #logSearch', async () => {
+  const h = await environment();
+  await h.page.load();
+  assert.equal(h.document.activeElement, null);
+  const previousSearch = h.node('logSearch');
+  previousSearch.focus();
+  previousSearch.selectionStart = 2;
+  previousSearch.selectionEnd = 5;
+  previousSearch.listeners.input({ target: { value: 'global' } });
+  await new Promise(resolve => setTimeout(resolve, 250));
+  const nextSearch = h.node('logSearch');
+  assert.notEqual(nextSearch, previousSearch);
+  assert.equal(h.document.activeElement, nextSearch);
+  assert.equal(nextSearch.selectionStart, 2);
+  assert.equal(nextSearch.selectionEnd, 5);
+  h.document.activeElement = null;
+  h.page.render();
+  assert.equal(h.document.activeElement, null);
 });

@@ -113,6 +113,10 @@ function selectedTimeRange() {
 
 export function render() {
   const container = document.getElementById("logs");
+  const activeElement = document.activeElement;
+  const activeSearch = activeElement?.id === "logSearch";
+  const selectionStart = activeSearch ? activeElement.selectionStart : null;
+  const selectionEnd = activeSearch ? activeElement.selectionEnd : null;
   const cols = t("columns");
   const filtered = applyClientFilter(state.logs);
   const totalItems = state.filter.q ? filtered.length : state.total;
@@ -193,6 +197,15 @@ export function render() {
   `;
 
   bindControls();
+  if (activeSearch) {
+    const searchInput = document.getElementById("logSearch");
+    if (searchInput) {
+      searchInput.focus?.();
+      if (selectionStart != null && selectionEnd != null) {
+        searchInput.setSelectionRange?.(selectionStart, selectionEnd);
+      }
+    }
+  }
   refreshIcons(container);
   if (chartAvailable) drawChart(range);
 }
