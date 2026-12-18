@@ -128,14 +128,14 @@ def test_saved_draft_probe_uses_stored_key_and_current_connection_without_persis
             channel_id = created.json()["id"]
             prefix = f"/api/admin/channels/{channel_id}"
             original = (await client.get(prefix)).json()
-            draft = {"base_url": "https://new.example/api/anthropic", "type": "zhipu", "protocol": "anthropic",
+            draft = {"base_url": "https://old.example/api/anthropic", "type": "zhipu", "protocol": "anthropic",
                      "extra": {"models_path": "/models", "auth_type": "bearer", "headers": {"X-Draft": "yes"},
                                "unrelated_option": "must-not-persist"},
                      "key": "ignored-replacement", "models": ["must-not-persist"], "enabled": False}
             probed = await client.post(prefix + "/probe-models", json=draft)
             assert probed.status_code == 200 and probed.json()["models"] == ["found"]
             assert set(probed.json()) == {"models", "latency_ms", "raw_count"}
-            assert "secret" not in probed.text and "new.example" not in probed.text
+            assert "secret" not in probed.text and "old.example" not in probed.text
             assert (await client.get(prefix)).json() == original
             async with sessions() as db:
                 saved = await db.get(Channel, channel_id)
@@ -144,8 +144,8 @@ def test_saved_draft_probe_uses_stored_key_and_current_connection_without_persis
             old_probe = await client.post(prefix + "/probe-models")
             assert old_probe.status_code == 200
             # A replacement credential is deliberately sent only to the unsaved endpoint.
-            draft["key"] = "replacement-secret"
-            unsaved = await client.post("/api/admin/channels/probe-models", json=draft)
+            unsaved_draft = {**draft, "base_url": "https://new.example/api/anthropic", "key": "replacement-secret"}
+            unsaved = await client.post("/api/admin/channels/probe-models", json=unsaved_draft)
             assert unsaved.status_code == 200
             saved_result = await client.put(prefix, json={"protocol": "anthropic", "type": "zhipu"})
             assert saved_result.json()["extra"]["request_path"] == "/messages"
@@ -155,7 +155,7 @@ def test_saved_draft_probe_uses_stored_key_and_current_connection_without_persis
             assert (await client.get(prefix)).status_code == 404
     asyncio.run(exercise())
     assert [str(request.url) for request in requests] == [
-        "https://new.example/api/anthropic/v1/models", "https://old.example/v1/models",
+        "https://old.example/api/anthropic/v1/models", "https://old.example/v1/models",
         "https://new.example/api/anthropic/v1/models",
     ]
     assert requests[0].headers["Authorization"] == "Bearer stored-secret"

@@ -705,3 +705,131 @@ def test_stream_capability_probe_checks_real_adapter_completion(monkeypatch, pro
             run()
     assert len(responses) == 1
     assert responses[0].is_closed
+
+
+@pytest.mark.parametrize(
+    "override_url",
+    [
+        "https://evil.example.com/v1",
+        "http://api.example.com/v1",
+        "https://api.example.com:8443/v1",
+        "https://api.example.com@evil.example.com/v1",
+    ],
+)
+def test_probe_models_rejects_cross_origin_base_url_override(monkeypatch, override_url) -> None:
+    calls = []
+
+    async def fake_fetch_model_list(**kwargs):
+        calls.append(kwargs)
+        return ["model-a"]
+
+    monkeypatch.setattr(channels_api, "_fetch_model_list", fake_fetch_model_list)
+
+    async def exercise() -> None:
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as setup_db:
+            channel = Channel(
+                name="saved-origin",
+                type="openai",
+                key="provider-secret-key",
+                base_url="https://api.example.com/v1",
+                models=[],
+                model_mapping={},
+                protocol="openai",
+                extra={},
+            )
+            setup_db.add(channel)
+            await setup_db.commit()
+            await setup_db.refresh(channel)
+            channel_id = channel.id
+
+        app = FastAPI()
+        app.include_router(router, prefix="/api/admin")
+
+        async def override_db():
+            async with sessions() as db:
+                yield db
+
+        app.dependency_overrides[get_db] = override_db
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            response = await client.post(
+                f"/api/admin/channels/{channel_id}/probe-models",
+                json={"base_url": override_url},
+            )
+        await engine.dispose()
+
+        assert response.status_code == 400
+        assert "origin" in response.json()["detail"].lower()
+
+    asyncio.run(exercise())
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "override_url",
+    [
+        "https://api.example.com/v2",
+        "HTTPS://API.EXAMPLE.COM:443/v2/models",
+    ],
+)
+def test_probe_models_allows_same_origin_path_override(monkeypatch, override_url) -> None:
+    calls = []
+
+    async def fake_fetch_model_list(**kwargs):
+        calls.append(kwargs)
+        return ["model-v2"]
+
+    monkeypatch.setattr(channels_api, "_fetch_model_list", fake_fetch_model_list)
+
+    async def exercise() -> None:
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as setup_db:
+            channel = Channel(
+                name="saved-origin",
+                type="openai",
+                key="provider-secret-key",
+                base_url="https://api.example.com/v1",
+                models=[],
+                model_mapping={},
+                protocol="openai",
+                extra={},
+            )
+            setup_db.add(channel)
+            await setup_db.commit()
+            await setup_db.refresh(channel)
+            channel_id = channel.id
+
+        app = FastAPI()
+        app.include_router(router, prefix="/api/admin")
+
+        async def override_db():
+            async with sessions() as db:
+                yield db
+
+        app.dependency_overrides[get_db] = override_db
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            response = await client.post(
+                f"/api/admin/channels/{channel_id}/probe-models",
+                json={"base_url": override_url},
+            )
+        await engine.dispose()
+
+        assert response.status_code == 200
+        assert response.json()["models"] == ["model-v2"]
+
+    asyncio.run(exercise())
+    assert len(calls) == 1
+    assert calls[0]["base_url"] == override_url
+    assert calls[0]["key"] == "provider-secret-key"
