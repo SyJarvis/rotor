@@ -364,7 +364,8 @@ class ProtocolConverter:
     def anthropic_stream_to_openai(
         stream_event: Dict[str, Any],
         request_model: str,
-        chunk_id: str
+        chunk_id: str,
+        tool_indexes: Optional[Dict[int, int]] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         Convert Anthropic streaming event to OpenAI format.
@@ -404,6 +405,12 @@ class ProtocolConverter:
             if block.get("type") == "redacted_thinking":
                 raise UpstreamProtocolError("Redacted Anthropic thinking cannot be represented faithfully as Chat content")
             if block.get("type") == "tool_use":
+                block_index = stream_event.get("index", 0)
+                tool_index = (
+                    tool_indexes.setdefault(block_index, len(tool_indexes))
+                    if tool_indexes is not None
+                    else block_index
+                )
                 return {
                     "id": chunk_id,
                     "object": "chat.completion.chunk",
@@ -413,7 +420,7 @@ class ProtocolConverter:
                         "index": 0,
                         "delta": {
                             "tool_calls": [{
-                                "index": stream_event.get("index", 0),
+                                "index": tool_index,
                                 "id": block.get("id", ""),
                                 "type": "function",
                                 "function": {
@@ -461,6 +468,12 @@ class ProtocolConverter:
                     }
 
             if delta_type == "input_json_delta":
+                block_index = stream_event.get("index", 0)
+                tool_index = (
+                    tool_indexes.setdefault(block_index, len(tool_indexes))
+                    if tool_indexes is not None
+                    else block_index
+                )
                 return {
                     "id": chunk_id,
                     "object": "chat.completion.chunk",
@@ -470,7 +483,7 @@ class ProtocolConverter:
                         "index": 0,
                         "delta": {
                             "tool_calls": [{
-                                "index": stream_event.get("index", 0),
+                                "index": tool_index,
                                 "function": {
                                     "arguments": delta.get("partial_json", "")
                                 }

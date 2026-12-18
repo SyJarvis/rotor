@@ -12,7 +12,8 @@ const deferred = () => { let resolve, reject; const promise = new Promise((yes, 
 
 async function environment({ availableModels = ['model-a', 'model-b'], language = 'zh-CN', viewportWidth = 1200,
   storage = new Map(), serverRecords = new Map(), actorId = '1', attachments = new Map(), storageFailure = false, storageReadFailure = false, attachmentFailure = false,
-  streams = [], modelResponses = [], probes = [], accountAvailable = true, reducedMotion = false, attachmentReads = null } = {}) {
+  streams = [], modelResponses = [], probes = [], accountAvailable = true, reducedMotion = false, attachmentReads = null,
+  onGetConversation = null, autoLoad = true } = {}) {
   const nodes = new Map(), actions = new Map(), listeners = {}, requests = [], downloads = [], notices = [];
   let nextId = 0, focused, unauthorized = 0;
   const apiRequests = [];
@@ -136,7 +137,13 @@ async function environment({ availableModels = ['model-a', 'model-b'], language 
           if (method === 'GET') { const value = attachmentReads ? await attachmentReads(aid) : attachments.get(aid); if (!value) throw Object.assign(new Error('Missing attachment'), { status: 404 }); return copy(value); }
           attachments.delete(aid); return null;
         }
-        if (method === 'GET') return copy(item);
+        if (method === 'GET') {
+          if (onGetConversation) {
+            const custom = await onGetConversation(id, copy(item));
+            if (custom !== undefined) return custom;
+          }
+          return copy(item);
+        }
         if (method === 'PATCH') {
           const versionMatches = payload.expected_draft_revision !== undefined ? payload.expected_draft_revision === item.draftRevision : payload.expected_revision === item.revision;
           if (!versionMatches) throw Object.assign(new Error('Conflict'), { status: 409 });
@@ -165,7 +172,7 @@ async function environment({ availableModels = ['model-a', 'model-b'], language 
     return synthetic(names);
   });
   await module.evaluate();
-  await module.namespace.load();
+  if (autoLoad) await module.namespace.load();
   return {
     page: module.namespace, nodes, actions, listeners, storage, requests, apiRequests, downloads, notices, attachments, serverRecords,
     setLocale(value) { language = value; document.documentElement.lang = value; },
@@ -807,4 +814,58 @@ test('session end aborts the stream and clears all rendered conversation data be
   assert.equal(env.current().messages.length, 0); assert.doesNotMatch(env.nodes.get('chat').innerHTML, /private account one/);
   await env.page.onClick(env.actions.get('details')); assert.equal(env.storage.get('rotor.chat.settings.visible.v2.2'), 'false');
   assert.equal(env.storage.has('rotor.chat.settings.visible.v2.1'), false);
+});
+
+test('unload during initial conversation detail load does not mark listLoaded before details complete', async () => {
+  const gate = deferred();
+  let getCalls = 0;
+  const serverRecords = new Map([['c-1', { id: 'c-1', title: 'Existing', messages: [{ id: 'm-1', role: 'user', content: 'saved msg' }], revision: 3 }]]);
+  const env = await environment({
+    serverRecords,
+    autoLoad: false,
+    onGetConversation: async (_id, item) => {
+      getCalls++;
+      if (getCalls === 1) { await gate.promise; return item; }
+      return item;
+    },
+  });
+  const firstLoad = env.page.load();
+  await tick();
+  env.page.unload();
+  gate.resolve();
+  await firstLoad;
+  await env.page.load();
+  assert.equal(getCalls, 2);
+  assert.equal(env.current().messages.length, 1);
+  assert.equal(env.current().messages[0].content, 'saved msg');
+});
+
+test('failed initial detail load retries on reload and sendMessage handles missing canonical record without TypeError', async () => {
+  let failGet = true;
+  let getCalls = 0;
+  const serverRecords = new Map([['c-1', { id: 'c-1', title: 'Existing', messages: [], revision: 4 }]]);
+  const env = await environment({
+    serverRecords,
+    onGetConversation: async (_id, item) => {
+      getCalls++;
+      if (failGet) throw new Error('detail fetch failed');
+      return item;
+    },
+  });
+  assert.equal(getCalls, 1);
+  assert.ok(env.notices.some((notice) => notice.message === 'detail fetch failed' && notice.severity === 'error'));
+
+  await env.send('attempt while detail still failing');
+  assert.equal(getCalls, 2);
+  assert.equal(env.requests.length, 0);
+  assert.equal(env.nodes.get('agentStop').classList.contains('hidden'), true);
+
+  failGet = false;
+  await env.send('recovers canonical on send');
+  assert.equal(getCalls, 3);
+  assert.equal(env.requests.length, 1);
+  assert.equal(env.requests[0].payload.expected_revision, 4);
+
+  await env.page.load();
+  assert.equal(getCalls, 4);
 });

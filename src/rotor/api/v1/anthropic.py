@@ -942,16 +942,23 @@ async def messages(
 
             except Exception as e:
                 last_error = e
+                if should_fallback(e):
+                    routing_engine.mark_failure(request.model, channel, e)
                 logger.error(f"Unexpected error with channel {channel.name}: {format_error_message(e)}")
                 latency_ms = int((time.time() - start_time) * 1000)
                 attempt_latency_ms = attempt_context.elapsed_ms()
+                error_fact = normalize_upstream_error(e)
+                if fallback_reason is None:
+                    fallback_reason = (
+                        f"{channel.name if (channel.name or '').isascii() else f'channel-{channel.id}'}: {error_fact.code}"
+                    )
                 if not attempt_context.recorded:
                     await attempt_recorder.record(
                         context=attempt_context, request_id=request_id, channel=channel,
                         requested_model=request.model,
                         provider_model=(channel.model_mapping or {}).get(request.model, request.model),
                         request_protocol="anthropic_messages", outcome="failed",
-                        error=normalize_upstream_error(e), db=db,
+                        error=error_fact, db=db,
                     )
                 await accounting_service.record_failure(
                     db,
@@ -974,6 +981,8 @@ async def messages(
                         conversation_handle, type(e).__name__, format_error_message(e)
                     )
                 await db.commit()
+                if should_fallback(e):
+                    continue
                 if conversation_handle:
                     await conversation_store.finish(conversation_handle, "failed", latency_ms)
                 raise

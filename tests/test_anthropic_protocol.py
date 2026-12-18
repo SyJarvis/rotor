@@ -1683,3 +1683,243 @@ def test_message_stop_is_sent_after_accounting_commit_and_archive_enqueue(
         assert client.closed
 
     asyncio.run(exercise())
+
+
+def test_anthropic_messages_failover_on_upstream_overloaded(monkeypatch) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    import httpx
+    from fastapi import Response as FastAPIResponse
+
+    from rotor.core.exceptions import UpstreamOverloaded
+    from rotor.gateway.accounting import AccountingService
+    from rotor.gateway.routing import RoutingDecision
+
+    primary = SimpleNamespace(
+        id=1,
+        name="primary-ch",
+        type="anthropic",
+        protocol="anthropic",
+        base_url="https://primary.example/v1",
+        key="key-1",
+        extra={},
+        model_mapping={},
+        status=1,
+        enabled=True,
+        group="default",
+    )
+    backup = SimpleNamespace(
+        id=2,
+        name="backup-ch",
+        type="anthropic",
+        protocol="anthropic",
+        base_url="https://backup.example/v1",
+        key="key-2",
+        extra={},
+        model_mapping={},
+        status=1,
+        enabled=True,
+        group="default",
+    )
+    backup_body = {
+        "id": "msg-backup",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-test",
+        "content": [{"type": "text", "text": "from backup"}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 5, "output_tokens": 2},
+    }
+    seen_hosts = []
+
+    def upstream(req: httpx.Request) -> httpx.Response:
+        seen_hosts.append(req.url.host)
+        if req.url.host == "primary.example":
+            return httpx.Response(
+                200,
+                json={"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}},
+            )
+        return httpx.Response(200, json=backup_body)
+
+    mark_failure = Mock()
+    release_attempt = Mock()
+
+    def admit_attempt(model, channel):
+        return SimpleNamespace(
+            engine=SimpleNamespace(release_attempt=release_attempt),
+            channel_id=channel.id,
+            account_id=None,
+        )
+
+    monkeypatch.setattr(
+        anthropic_endpoint,
+        "get_available_channels",
+        AsyncMock(return_value=[primary, backup]),
+    )
+    monkeypatch.setattr(
+        anthropic_endpoint,
+        "get_session_lease_preference",
+        AsyncMock(return_value=SimpleNamespace(channel_id=None, reassessment_due=False)),
+    )
+    monkeypatch.setattr(
+        anthropic_endpoint.routing_engine,
+        "route",
+        Mock(return_value=RoutingDecision(candidates=[primary, backup], strategy="priority")),
+    )
+    monkeypatch.setattr(anthropic_endpoint.routing_engine, "admit_attempt", admit_attempt)
+    monkeypatch.setattr(anthropic_endpoint.routing_engine, "mark_failure", mark_failure)
+    monkeypatch.setattr(
+        anthropic_endpoint,
+        "AsyncClient",
+        lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(upstream)),
+    )
+    monkeypatch.setattr(
+        anthropic_endpoint,
+        "accounting_service",
+        SimpleNamespace(
+            record_routing_decision=Mock(),
+            record_success=AsyncMock(),
+            record_failure=AsyncMock(),
+            extract_usage=AccountingService().extract_usage,
+        ),
+    )
+    monkeypatch.setattr(anthropic_endpoint, "attempt_recorder", SimpleNamespace(record=AsyncMock()))
+    monkeypatch.setattr(
+        anthropic_endpoint,
+        "conversation_store",
+        SimpleNamespace(
+            start=AsyncMock(return_value=SimpleNamespace(conversation_id="conv-failover")),
+            append_routing=AsyncMock(),
+            append_response=AsyncMock(),
+            append_usage=AsyncMock(),
+            append_error=AsyncMock(),
+            finish=AsyncMock(),
+        ),
+    )
+
+    request = AnthropicMessageRequest.model_validate({
+        "model": "claude-test",
+        "max_tokens": 128,
+        "messages": [{"role": "user", "content": "hi"}],
+    })
+    http_request = StarletteRequest({
+        "type": "http",
+        "method": "POST",
+        "path": "/anthropic/v1/messages",
+        "headers": [],
+        "client": ("127.0.0.1", 12345),
+    })
+    api_response = FastAPIResponse()
+    result = asyncio.run(
+        anthropic_endpoint.messages(
+            request,
+            http_request,
+            api_response,
+            db=SimpleNamespace(commit=AsyncMock()),
+            token=SimpleNamespace(id=7, key="tok", user_id=None, group="default"),
+        )
+    )
+
+    assert result == backup_body
+    assert seen_hosts == ["primary.example", "backup.example"]
+    assert mark_failure.call_count == 1
+    failed_model, failed_channel, failed_exc = mark_failure.call_args.args
+    assert failed_model == "claude-test"
+    assert failed_channel is primary
+    assert isinstance(failed_exc, UpstreamOverloaded)
+    assert api_response.headers["X-Rotor-Channel"] == "backup-ch"
+    assert api_response.headers["X-Rotor-Fallback"] == "true"
+
+
+def test_anthropic_stream_tool_calls_reindex_from_zero() -> None:
+    import httpx
+    from rotor.adapters.protocol.anthropic import AnthropicAdapter
+    from rotor.schemas.request import ChatCompletionRequest
+
+    events = [
+        {
+            "type": "message_start",
+            "message": {
+                "id": "msg_tools",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-test",
+                "content": [],
+                "stop_reason": None,
+                "usage": {"input_tokens": 10, "output_tokens": 0},
+            },
+        },
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "plan"}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "sig"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "calling tools"}},
+        {"type": "content_block_stop", "index": 1},
+        {
+            "type": "content_block_start",
+            "index": 2,
+            "content_block": {"type": "tool_use", "id": "toolu_1", "name": "get_weather", "input": {}},
+        },
+        {
+            "type": "content_block_delta",
+            "index": 2,
+            "delta": {"type": "input_json_delta", "partial_json": '{"city":"NYC"}'},
+        },
+        {"type": "content_block_stop", "index": 2},
+        {
+            "type": "content_block_start",
+            "index": 3,
+            "content_block": {"type": "tool_use", "id": "toolu_2", "name": "get_time", "input": {}},
+        },
+        {
+            "type": "content_block_delta",
+            "index": 3,
+            "delta": {"type": "input_json_delta", "partial_json": '{"tz":"UTC"}'},
+        },
+        {"type": "content_block_stop", "index": 3},
+        {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 12}},
+        {"type": "message_stop"},
+    ]
+
+    sse_body = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)
+    channel = SimpleNamespace(
+        id=1,
+        name="anthropic",
+        type="anthropic",
+        protocol="anthropic",
+        base_url="https://api.anthropic.com/v1",
+        key="sk-ant-test",
+        extra={},
+        model_mapping={},
+    )
+
+    async def exercise():
+        async with httpx.AsyncClient() as client:
+            adapter = AnthropicAdapter(channel, client)
+            response = httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=sse_body,
+            )
+            request = ChatCompletionRequest(model="claude-test", messages=[{"role": "user", "content": "hi"}], stream=True)
+            return [chunk async for chunk in adapter.stream_convert_response(response, request)]
+
+    chunks = asyncio.run(exercise())
+    tool_deltas = [
+        chunk["choices"][0]["delta"]["tool_calls"][0]
+        for chunk in chunks
+        if chunk.get("choices") and "tool_calls" in chunk["choices"][0].get("delta", {})
+    ]
+
+    assert len(tool_deltas) == 4
+    assert tool_deltas[0]["index"] == 0
+    assert tool_deltas[0]["id"] == "toolu_1"
+    assert tool_deltas[0]["function"]["name"] == "get_weather"
+    assert tool_deltas[1]["index"] == 0
+    assert tool_deltas[1]["function"]["arguments"] == '{"city":"NYC"}'
+    assert tool_deltas[2]["index"] == 1
+    assert tool_deltas[2]["id"] == "toolu_2"
+    assert tool_deltas[2]["function"]["name"] == "get_time"
+    assert tool_deltas[3]["index"] == 1
+    assert tool_deltas[3]["function"]["arguments"] == '{"tz":"UTC"}'

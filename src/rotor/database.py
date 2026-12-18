@@ -2,8 +2,8 @@ import asyncio
 import logging
 import time
 
+import anyio
 from sqlalchemy import event, inspect, text
-from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.engine import make_url
@@ -124,54 +124,18 @@ class Base(DeclarativeBase):
 
 async def _cancellation_safe(awaitable) -> None:
     """Finish a DB operation before propagating task cancellation."""
-    task = asyncio.create_task(awaitable)
-    try:
-        await asyncio.shield(task)
-    except asyncio.CancelledError:
-        # The request task was cancelled (commonly after an SSE client exits),
-        # but shield keeps the DB operation alive. Wait for it to finish so an
-        # aiosqlite connection is never returned to the pool half-closed.
-        await task
-        raise
-
-
-# SQLite denies a writer whose read snapshot went stale with the same
-# "database is locked" text it uses for lock contention. PRAGMA busy_timeout
-# only covers the latter: a snapshot upgrade fails immediately, without waiting.
-# Request handlers routinely read and then write in one transaction, so these
-# transient conflicts are retried a few times with a short backoff.
-_SQLITE_LOCK_RETRIES = 3
-_SQLITE_LOCK_BACKOFF_SECONDS = (0.05, 0.1, 0.2)
-
-
-def _is_sqlite_lock_error(error: BaseException) -> bool:
-    """Whether the failure is a retryable SQLite lock/snapshot conflict."""
-    if not isinstance(error, OperationalError):
-        return False
-    return "database is locked" in str(error).lower()
-
-
-async def _commit_with_lock_retry(session: AsyncSession) -> None:
-    """Commit, retrying transient SQLite lock conflicts a bounded number of times."""
-    for attempt in range(_SQLITE_LOCK_RETRIES + 1):
-        try:
-            await _cancellation_safe(session.commit())
-            return
-        except OperationalError as error:
-            if attempt >= _SQLITE_LOCK_RETRIES or not _is_sqlite_lock_error(error):
-                raise
-            logger.warning(
-                "Retrying transaction commit after SQLite lock conflict (attempt %d/%d)",
-                attempt + 1,
-                _SQLITE_LOCK_RETRIES,
-            )
+    cancelled = None
+    with anyio.CancelScope(shield=True):
+        task = asyncio.create_task(awaitable)
+        while not task.done():
             try:
-                await _cancellation_safe(session.rollback())
-            except Exception:
-                logger.exception("Failed to roll back before retrying commit")
-                raise error
-            # Cancellation must win over the backoff sleep.
-            await asyncio.sleep(_SQLITE_LOCK_BACKOFF_SECONDS[attempt])
+                await asyncio.shield(task)
+            except asyncio.CancelledError as exc:
+                cancelled = cancelled or exc
+        task.result()
+    if cancelled is not None:
+        raise cancelled
+    await anyio.lowlevel.checkpoint_if_cancelled()
 
 
 async def get_db() -> AsyncSession:
@@ -182,7 +146,7 @@ async def get_db() -> AsyncSession:
         # Flushed ORM changes and Core DML can leave the dirty collections
         # empty while the transaction still needs committing.
         if session.in_transaction():
-            await _commit_with_lock_retry(session)
+            await _cancellation_safe(session.commit())
     except BaseException:
         if session.in_transaction():
             try:

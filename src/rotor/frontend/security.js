@@ -145,7 +145,7 @@ export function initSecurity() {
     if (newPassword !== get("accountConfirmPassword").value) { passwordError = t("passwordMismatch"); renderPassword(); return; }
     const version = epoch, account = accountId(); passwordPending = true; renderPassword();
     try {
-      const result = await request("/api/auth/change-password", { method: "POST", body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }) });
+      const result = await request("/api/auth/change-password", { method: "POST", body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }), handleUnauthorized: false });
       if (!current(version, account)) return;
       setActor({ ...actor(), ...result });
       passwordFields.forEach((id) => { get(id).value = ""; }); passwordStatus = "passwordUpdated";

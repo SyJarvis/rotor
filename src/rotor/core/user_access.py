@@ -116,7 +116,7 @@ async def effective_permissions(token, db):
     if isinstance(token, AccountPrincipal):
         return owner.allowed_channels, owner.allowed_models
     if owner is None:
-        return (token.allowed_channels or None), getattr(token, "allowed_models", None)
+        return token.allowed_channels, getattr(token, "allowed_models", None)
     return (_intersect(owner.allowed_channels, token.allowed_channels),
             _intersect(owner.allowed_models, token.allowed_models))
 

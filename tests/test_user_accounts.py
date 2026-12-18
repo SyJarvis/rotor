@@ -455,3 +455,21 @@ def test_fresh_schema_matches_declared_model_metadata(tmp_path):
     url=f'sqlite+aiosqlite:///{tmp_path / "parity.db"}'
     run_startup_migrations(url)
     command.check(_alembic_config(url))
+
+
+def test_unowned_token_empty_allowed_channels_denies_all_channels():
+    from rotor.core.exceptions import ModelNotFoundException
+    from rotor.core.user_access import effective_permissions
+
+    async def scenario():
+        async with Harness() as h:
+            async with h.sessions() as db:
+                token=Token(key='unowned-empty',name='unowned-empty',owner_id=None,enabled=True,allowed_channels=[])
+                db.add(token)
+                await db.commit()
+                channels,models=await effective_permissions(token,db)
+                assert channels==[] and models is None
+                assert await accessible_models(token,db)==[]
+                with pytest.raises(ModelNotFoundException):
+                    await get_available_channels('one',token,db)
+    run(scenario())

@@ -217,3 +217,158 @@ def test_schedule_applies_per_channel_floor():
     # a second trigger while one is pending does not pull it earlier
     refresher.schedule(31)
     assert refresher._next_at[31] == first
+
+
+def test_run_executes_already_due_channel_without_waiting_for_long_backoff(monkeypatch):
+    import time as _time
+
+    refresher = quota_refresher.QuotaRefresher()
+    now = _time.monotonic()
+    refresher._next_at[1] = now - 1.0
+    refresher._next_at[2] = now + 300.0
+    refreshed = []
+    done = asyncio.Event()
+
+    async def fake_refresh(channel_id):
+        refreshed.append(channel_id)
+        done.set()
+
+    monkeypatch.setattr(refresher, "_refresh", fake_refresh)
+
+    async def scenario():
+        task = asyncio.create_task(refresher._run())
+        try:
+            await asyncio.wait_for(done.wait(), timeout=0.5)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(scenario())
+    assert refreshed == [1]
+
+
+def test_run_applies_exponential_backoff_on_refresh_exception(monkeypatch):
+    import time as _time
+
+    refresher = quota_refresher.QuotaRefresher()
+    attempts = 0
+    seen_delays = []
+    done = asyncio.Event()
+
+    async def failing_refresh(channel_id):
+        nonlocal attempts
+        attempts += 1
+        if attempts > 5:
+            done.set()
+            return
+        raise RuntimeError("upstream down")
+
+    monkeypatch.setattr(refresher, "_refresh", failing_refresh)
+
+    async def scenario():
+        refresher._next_at[9] = _time.monotonic() - 1.0
+        task = asyncio.create_task(refresher._run())
+        try:
+            for _ in range(5):
+                while 9 not in refresher._next_at or refresher._next_at[9] <= _time.monotonic():
+                    await asyncio.sleep(0.005)
+                delay = refresher._next_at[9] - _time.monotonic()
+                seen_delays.append(delay)
+                refresher._next_at[9] = _time.monotonic() - 1.0
+                refresher._wakeup.set()
+            await asyncio.wait_for(done.wait(), timeout=1.0)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(scenario())
+    assert seen_delays == pytest.approx([60.0, 120.0, 240.0, 480.0, 600.0], abs=2.0)
+    assert refresher._backoff[9] == quota_refresher.BACKOFF_MAX_SECONDS
+
+
+def test_apply_subscription_status_avoids_json_equality_and_guards_concurrent_updates():
+    from sqlalchemy import update
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from rotor.models.channel import Channel
+    from rotor.services.zhipu_quota import ZhipuQuotaError
+
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Channel.__table__.create)
+
+        try:
+            async with sessions() as seed:
+                seed.add(Channel(
+                    id=1,
+                    name="zhipu-coding",
+                    type="zhipu",
+                    key="sk-test",
+                    auth_type="api_key",
+                    base_url="https://open.bigmodel.cn/api/coding/paas/v4",
+                    protocol="openai",
+                    models=["glm-5"],
+                    model_mapping={},
+                    extra={"tier": "pro"},
+                    enabled=True,
+                ))
+                await seed.commit()
+
+            usage = ChannelUsageResponse(subscription_status="inactive", allowed=False, fetched_at=time())
+
+            # Concurrent extra change must be rejected without disabling.
+            async with sessions() as db:
+                channel = await db.get(Channel, 1)
+                async with sessions() as other:
+                    await other.execute(
+                        update(Channel).where(Channel.id == 1).values(extra={"tier": "changed"})
+                    )
+                    await other.commit()
+                with pytest.raises(ZhipuQuotaError, match="configuration changed"):
+                    await quota_refresher.apply_subscription_status(db, channel, usage)
+
+            async with sessions() as verify:
+                assert (await verify.get(Channel, 1)).enabled is True
+
+            # Concurrent scalar config change must be rejected without disabling.
+            async with sessions() as db:
+                channel = await db.get(Channel, 1)
+                async with sessions() as other:
+                    await other.execute(
+                        update(Channel).where(Channel.id == 1).values(key="sk-rotated")
+                    )
+                    await other.commit()
+                with pytest.raises(ZhipuQuotaError, match="configuration changed"):
+                    await quota_refresher.apply_subscription_status(db, channel, usage)
+
+            async with sessions() as verify:
+                assert (await verify.get(Channel, 1)).enabled is True
+
+            # Unchanged channel is disabled and the UPDATE SQL does not compare channels.extra.
+            captured_updates = []
+            async with sessions() as db:
+                channel = await db.get(Channel, 1)
+                real_execute = db.execute
+
+                async def capture_execute(statement, *args, **kwargs):
+                    compiled = str(statement.compile(dialect=postgresql.dialect()))
+                    if compiled.lstrip().upper().startswith("UPDATE"):
+                        captured_updates.append(compiled)
+                    return await real_execute(statement, *args, **kwargs)
+
+                db.execute = capture_execute
+                await quota_refresher.apply_subscription_status(db, channel, usage)
+                assert channel.enabled is False
+                assert usage.channel_enabled is False
+
+            assert len(captured_updates) == 1
+            assert "channels.extra" not in captured_updates[0]
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())

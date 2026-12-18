@@ -82,13 +82,16 @@ class AnthropicAdapter(AnthropicCompatibleAdapter):
         chunk_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
 
         tracker = NativeMessageStream(secret=self.channel.key)
+        tool_indexes: dict[int, int] = {}
         try:
             async for event in iter_anthropic_sse(response, secret=self.channel.key):
                 tracker.feed(event)
                 if request.anthropic_payload is not None:
                     yield event
                     continue
-                openai_chunk = ProtocolConverter.anthropic_stream_to_openai(event, request.model, chunk_id)
+                openai_chunk = ProtocolConverter.anthropic_stream_to_openai(
+                    event, request.model, chunk_id, tool_indexes=tool_indexes
+                )
                 if openai_chunk:
                     yield openai_chunk
             tracker.finish()

@@ -316,3 +316,135 @@ def test_responses_text_usage_and_tools_still_convert_for_anthropic():
             assert converted["stop_reason"] == "tool_use"
             assert converted["usage"]["input_tokens"] == 8
     asyncio.run(exercise())
+
+
+def test_empty_tool_arguments_accepted_and_truncated_json_rejected():
+    from rotor.adapters.protocol.anthropic_integrity import (
+        ChatStreamIntegrity,
+        NativeMessageStream,
+        validate_chat_response,
+    )
+
+    stream = NativeMessageStream()
+    for event in [
+        {
+            "type": "message_start",
+            "message": {
+                "id": "msg_empty_args",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-test",
+                "content": [],
+                "stop_reason": None,
+                "usage": {"input_tokens": 5, "output_tokens": 0},
+            },
+        },
+        {
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "tool_use", "id": "toolu_1", "name": "ping", "input": {}},
+        },
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "input_json_delta", "partial_json": ""},
+        },
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 3}},
+        {"type": "message_stop"},
+    ]:
+        stream.feed(event)
+    finished = stream.finish()
+    assert finished["content"][0]["input"] == {}
+
+    chat_response = {
+        "choices": [{
+            "message": {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "ping", "arguments": ""},
+                }],
+            },
+            "finish_reason": "tool_calls",
+        }],
+    }
+    assert validate_chat_response(chat_response) is chat_response
+
+    chat_stream = ChatStreamIntegrity()
+    chat_stream.feed({
+        "choices": [{
+            "delta": {
+                "tool_calls": [{
+                    "index": 0,
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "ping", "arguments": ""},
+                }],
+            },
+            "finish_reason": None,
+        }],
+    })
+    chat_stream.feed({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+    chat_stream.finish()
+
+    bad_native = NativeMessageStream()
+    bad_native.feed({
+        "type": "message_start",
+        "message": {
+            "id": "msg_bad",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-test",
+            "content": [],
+            "stop_reason": None,
+            "usage": {"input_tokens": 5, "output_tokens": 0},
+        },
+    })
+    bad_native.feed({
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {"type": "tool_use", "id": "toolu_1", "name": "ping", "input": {}},
+    })
+    bad_native.feed({
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {"type": "input_json_delta", "partial_json": "{"},
+    })
+    with pytest.raises(UpstreamProtocolError, match="Truncated Anthropic tool input JSON"):
+        bad_native.feed({"type": "content_block_stop", "index": 0})
+
+    with pytest.raises(UpstreamProtocolError, match="Invalid converted tool input JSON"):
+        validate_chat_response({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "tool_calls": [{
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "ping", "arguments": "{"},
+                    }],
+                },
+                "finish_reason": "tool_calls",
+            }],
+        })
+
+    bad_chat_stream = ChatStreamIntegrity()
+    bad_chat_stream.feed({
+        "choices": [{
+            "delta": {
+                "tool_calls": [{
+                    "index": 0,
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "ping", "arguments": "{"},
+                }],
+            },
+            "finish_reason": None,
+        }],
+    })
+    bad_chat_stream.feed({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+    with pytest.raises(UpstreamProtocolError, match="Truncated converted tool input JSON"):
+        bad_chat_stream.finish()

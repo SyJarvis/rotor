@@ -461,7 +461,7 @@ async def get_channel_oauth_usage(
             raise ZhipuQuotaError("Channel configuration changed; refresh usage again", 503)
     except OAuthError as exc:
         raise HTTPException(
-            status_code=exc.status_code if exc.status_code >= 500 else status.HTTP_502_BAD_REQUEST,
+            status_code=exc.status_code if exc.status_code >= 500 else status.HTTP_502_BAD_GATEWAY,
             detail=str(exc),
         ) from exc
     except (ZhipuQuotaError, CommandGoatQuotaError, OpenCodeQuotaError) as exc:
