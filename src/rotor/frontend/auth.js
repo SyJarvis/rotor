@@ -280,12 +280,15 @@ async function submitRegister(event) {
 async function logout() {
   endSession();
   const csrf = csrfToken();
-  await fetch(LOGOUT_ENDPOINT, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: csrf ? { "X-CSRF-Token": csrf } : {},
-  });
-  window.location.reload();
+  try {
+    await fetch(LOGOUT_ENDPOINT, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: csrf ? { "X-CSRF-Token": csrf } : {},
+    });
+  } catch {} finally {
+    window.location.reload();
+  }
 }
 
 window.addEventListener("rotorauthrequired", () => {
