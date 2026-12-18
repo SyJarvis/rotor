@@ -8,7 +8,7 @@ from sqlalchemy import delete, exists, select
 from rotor.database import get_db
 from rotor.models.token import Token
 from rotor.models.admin_auth import AdminUser
-from rotor.schemas.token import TokenCreate, TokenUpdate, TokenPublic, TokenResponse, TokenListItem
+from rotor.schemas.token import TokenCreate, TokenUpdate, TokenPublic, TokenResponse, TokenListItem, utc_datetime
 from rotor.config import settings
 
 router = APIRouter(prefix="/tokens", tags=["tokens"])
@@ -102,7 +102,7 @@ async def generate_token(
         allowed_channels=allowed_channels,
         enabled=True,
         expired=False,
-        expire_time=expire_time,
+        expire_time=utc_datetime(expire_time),
     )
     db.add(new_token)
     await db.commit()
