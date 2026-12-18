@@ -18,6 +18,7 @@ const channel = {
 async function mount({
   language, routingResponses, routingError = null, timers = [],
   failReset = null, confirmResult = true, channels = [channel],
+  elements = {}, activeElement = null,
 }) {
   let html = '';
   let renders = 0;
@@ -31,7 +32,9 @@ async function mount({
   const listeners = {};
   const document = {
     hidden: false,
-    getElementById: (id) => (id === 'channels' ? container : null),
+    activeElement,
+    getElementById: (id) => (id === 'channels' ? container : (elements[id] ?? null)),
+    querySelector: () => null,
     querySelectorAll: () => [],
     addEventListener(name, fn) { listeners[name] = fn; },
   };
@@ -45,10 +48,12 @@ async function mount({
     setImmediate,
   });
   const requests = [];
+  const apiCalls = [];
   const toasts = [];
   const bindings = {
-    api: async (url) => {
+    api: async (url, options = {}) => {
       requests.push(url);
+      apiCalls.push({ url, method: options.method || 'GET' });
       if (url.endsWith('/routing-state')) {
         if (routingError) throw new Error(routingError);
         const response = pending.length > 1 ? pending.shift() : pending[0] ?? { cooldowns: [] };
@@ -58,6 +63,12 @@ async function mount({
       if (url.endsWith('/cooldown/reset')) {
         if (failReset) throw new Error(failReset);
         return { channel_id: 1, released: ['gpt-5.6-terra'] };
+      }
+      if (url.endsWith('/test')) {
+        return { ok: true, latency_ms: 12, models: ['gpt-5.6-terra'] };
+      }
+      if (/\/api\/admin\/channels\/\d+$/.test(url) && !options.method) {
+        return channels.find((entry) => url.endsWith(`/${entry.id}`)) ?? channels[0];
       }
       return channels;
     },
@@ -82,9 +93,10 @@ async function mount({
   });
   await module.evaluate();
   return {
-    namespace: module.namespace, container, requests, timers, toasts,
+    namespace: module.namespace, container, requests, apiCalls, timers, toasts, document,
     get renders() { return renders; },
     setHidden(value) { document.hidden = value; return listeners.visibilitychange?.(); },
+    dispatchKeydown(key) { return listeners.keydown?.({ key }); },
   };
 }
 
@@ -370,4 +382,160 @@ test('provider filter options escape HTML special characters', async () => {
   const html = await render('en', [], { channels: [{ ...channel, type: xssProvider }] });
   assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
   assert.match(html, /<option value="&quot;&gt;&lt;script&gt;alert\(1\)&lt;\/script&gt;"\s*>&quot;&gt;&lt;script&gt;alert\(1\)&lt;\/script&gt;<\/option>/);
+});
+
+test('onClick resolves channel actions when clicking nested svg/path icons', async () => {
+  const modalClasses = new Set(['hidden']);
+  const channelModal = {
+    classList: {
+      add(name) { modalClasses.add(name); },
+      remove(name) { modalClasses.delete(name); },
+      contains(name) { return modalClasses.has(name); },
+    },
+  };
+  const probeResult = { className: '' };
+  const page = await mount({
+    language: 'en',
+    routingResponses: [{ cooldowns: [] }],
+    elements: { channelModal, probeResult },
+  });
+  await page.namespace.load();
+
+  const svgChild = (attr, dataset) => ({
+    dataset: {},
+    closest: (selector) => (selector === `[${attr}]` ? { dataset } : null),
+  });
+
+  assert.equal(await page.namespace.onClick(svgChild('data-channel-edit', { channelEdit: '1' })), true);
+  assert.ok(page.apiCalls.some((c) => c.url === '/api/admin/channels/1' && c.method === 'GET'));
+
+  assert.equal(await page.namespace.onClick(svgChild('data-channel-toggle', { channelToggle: '1', enabled: 'true' })), true);
+  assert.ok(page.apiCalls.some((c) => c.url === '/api/admin/channels/1/disable' && c.method === 'POST'));
+
+  assert.equal(await page.namespace.onClick(svgChild('data-channel-test', { channelTest: '1' })), true);
+  assert.ok(page.apiCalls.some((c) => c.url === '/api/admin/channels/1/test' && c.method === 'POST'));
+
+  assert.equal(await page.namespace.onClick(svgChild('data-channel-delete', { channelDelete: '1' })), true);
+  assert.ok(page.apiCalls.some((c) => c.url === '/api/admin/channels/1' && c.method === 'DELETE'));
+
+  page.namespace.unload();
+});
+
+test('render preserves focus and caret selection on #chSearch', async () => {
+  let focused = false;
+  let selection = null;
+  const searchInput = {
+    id: 'chSearch',
+    selectionStart: 2,
+    selectionEnd: 5,
+    addEventListener() {},
+    focus() { focused = true; },
+    setSelectionRange(start, end) { selection = [start, end]; },
+  };
+  const page = await mount({
+    language: 'en',
+    routingResponses: [{ cooldowns: [] }],
+    elements: { chSearch: searchInput },
+    activeElement: searchInput,
+  });
+  await page.namespace.load();
+  assert.equal(focused, true);
+  assert.deepEqual(selection, [2, 5]);
+  page.namespace.unload();
+});
+
+test('compact channel card omits full base_url and model chips in favor of summary and detail button', async () => {
+  const richChannel = {
+    ...channel,
+    id: 5,
+    name: 'multi-model-upstream',
+    base_url: 'https://api.compact-example.test/v1/deep/path',
+    models: ['model-1', 'model-2', 'model-3', 'model-4', 'model-5', 'model-6'],
+    extra: {
+      tariffs: {
+        'model-1': { version: 'v1', currency: 'USD', rates: { input: 1, output: 2 } },
+        'model-2': { version: 'v1', currency: 'USD', rates: { input: 2, output: 4 } },
+      },
+    },
+  };
+  const html = await render('en', [], { channels: [richChannel] });
+  assert.doesNotMatch(html, /api\.compact-example\.test/);
+  assert.doesNotMatch(html, /model-5/);
+  assert.doesNotMatch(html, /model-6/);
+  assert.doesNotMatch(html, /class="ch-base"/);
+  assert.match(html, /data-channel-detail="5"/);
+  assert.match(html, /6 models/);
+  assert.match(html, /75%/);
+  assert.match(html, /P1/);
+  assert.doesNotMatch(html, /channel-detail-modal/);
+});
+
+test('channel detail modal opens from nested icon click, shows full details, and closes via button or Escape', async () => {
+  const richChannel = {
+    ...channel,
+    id: 9,
+    name: 'detail-upstream',
+    protocol: 'openai_responses',
+    base_url: 'https://api.detail-example.test/v1/responses',
+    models: ['m-alpha', 'm-beta', 'm-gamma', 'm-delta', 'm-epsilon', 'm-zeta'],
+    extra: {
+      tariffs: {
+        'm-alpha': { version: 'v1', currency: 'USD', rates: { input: 1, output: 3 } },
+        'm-beta': { version: 'v1', currency: 'USD', rates: { input: 2, output: 6 } },
+      },
+    },
+  };
+  const page = await mount({
+    language: 'en',
+    routingResponses: [{ cooldowns: [] }],
+    channels: [richChannel],
+  });
+  await page.namespace.load();
+  assert.doesNotMatch(page.container.innerHTML, /channel-detail-modal/);
+
+  const nestedDetailIcon = {
+    dataset: {},
+    closest: (selector) => (selector === '[data-channel-detail]' ? { dataset: { channelDetail: '9' } } : null),
+  };
+  assert.equal(await page.namespace.onClick(nestedDetailIcon), true);
+
+  const modalHtml = page.container.innerHTML;
+  assert.match(modalHtml, /channel-detail-modal/);
+  assert.match(modalHtml, /https:\/\/api\.detail-example\.test\/v1\/responses/);
+  for (const model of richChannel.models) {
+    assert.ok(modalHtml.includes(model), `expected detail modal to list ${model}`);
+  }
+  assert.match(modalHtml, /openai_responses/);
+  assert.match(modalHtml, /Configured \(2\)/);
+
+  const nestedCloseIcon = {
+    dataset: {},
+    closest: (selector) => (selector === '[data-channel-detail-close]' ? { dataset: { channelDetailClose: '' } } : null),
+  };
+  assert.equal(await page.namespace.onClick(nestedCloseIcon), true);
+  assert.doesNotMatch(page.container.innerHTML, /channel-detail-modal/);
+
+  assert.equal(await page.namespace.onClick(nestedDetailIcon), true);
+  assert.match(page.container.innerHTML, /channel-detail-modal/);
+  page.dispatchKeydown('Escape');
+  assert.doesNotMatch(page.container.innerHTML, /channel-detail-modal/);
+
+  page.namespace.unload();
+});
+
+test('channel detail and compact card i18n keys exist in both locales', () => {
+  const window = {};
+  vm.runInNewContext(translations, { window });
+  const keys = [
+    'channelDetails', 'details', 'modelsCount', 'tariffsBadge',
+    'tariffsStatus', 'tariffsConfigured', 'tariffsNotConfigured',
+    'quotaDetails', 'requestStats', 'close',
+  ];
+  for (const key of keys) {
+    for (const language of ['zh-CN', 'en']) {
+      const value = window.ROTOR_UI_CONFIG.locales[language][key];
+      assert.equal(typeof value, 'string', `${language}.${key} missing`);
+      assert.ok(value.length > 0, `${language}.${key} empty`);
+    }
+  }
 });

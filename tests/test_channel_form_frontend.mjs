@@ -40,11 +40,13 @@ function element(value = '') {
   };
 }
 
-async function environment({ listedChannels = [], channelDetails = {}, detailErrors = {} } = {}) {
+async function environment({ listedChannels = [], channelDetails = {}, detailErrors = {}, includeTariffsField = true } = {}) {
   const nodes = new Map();
   const getNode = (id) => { if (!nodes.has(id)) nodes.set(id, element()); return nodes.get(id); };
   const form = getNode('channelForm');
-  form.elements = Object.fromEntries(['name', 'type', 'protocol', 'base_url', 'models_path', 'request_path', 'auth_type', 'priority', 'weight', 'models', 'model_mapping', 'extra', 'enabled', 'key'].map((name) => [name, element()]));
+  const fieldNames = ['name', 'type', 'protocol', 'base_url', 'models_path', 'request_path', 'auth_type', 'priority', 'weight', 'models', 'model_mapping', 'extra', 'enabled', 'key'];
+  if (includeTariffsField) fieldNames.push('tariffs');
+  form.elements = Object.fromEntries(fieldNames.map((name) => [name, element()]));
   form.reset = () => {
     for (const field of Object.values(form.elements)) { field.value = ''; field.checked = false; }
     form.elements.type.value = 'openai'; form.elements.protocol.value = 'openai';
@@ -261,4 +263,109 @@ test('creating a channel while edit details are pending ignores the older respon
   assert.equal(env.channels.editState.id, null);
   assert.equal(env.form.elements.name.value, '');
   assert.equal(env.form.elements.key.required, true);
+});
+
+test('editing a channel echoes extra.tariffs and saves updated tariffs', async () => {
+  const env = await environment();
+  const initialTariffs = {
+    'gpt-5': { version: 'v1', currency: 'USD', rates: { input: 2, output: 8 } },
+  };
+  await env.edit({
+    id: 11, name: 'priced', type: 'openai', protocol: 'openai',
+    base_url: 'https://priced.example/v1', models: ['gpt-5'],
+    extra: { headers: { 'X-Keep': '1' }, tariffs: initialTariffs },
+  });
+  assert.equal(env.form.elements.tariffs.value, JSON.stringify(initialTariffs, null, 2));
+  assert.deepEqual(JSON.parse(env.form.elements.extra.value), { headers: { 'X-Keep': '1' } });
+
+  const updatedTariffs = {
+    'gpt-5': { version: 'v2', currency: 'USD', rates: { input: 1.5, output: 6 } },
+  };
+  env.form.elements.tariffs.value = JSON.stringify(updatedTariffs, null, 2);
+  await env.form.listeners.submit({ currentTarget: env.form, preventDefault() {} });
+  const [url, payload] = env.calls.at(-1);
+  assert.equal(url, '/api/admin/channels/11');
+  assert.deepEqual(payload.extra.tariffs, updatedTariffs);
+  assert.deepEqual(payload.extra.headers, { 'X-Keep': '1' });
+});
+
+test('clearing tariffs removes extra.tariffs on save', async () => {
+  const env = await environment();
+  await env.edit({
+    id: 12, name: 'priced', type: 'openai', protocol: 'openai',
+    base_url: 'https://priced.example/v1', models: ['gpt-5'],
+    extra: { headers: { 'X-Keep': '1' }, tariffs: { '*': { version: 'v1', currency: 'USD', rates: { input: 1, output: 2 } } } },
+  });
+  env.form.elements.tariffs.value = '   ';
+  await env.form.listeners.submit({ currentTarget: env.form, preventDefault() {} });
+  const [url, payload] = env.calls.at(-1);
+  assert.equal(url, '/api/admin/channels/12');
+  assert.equal('tariffs' in payload.extra, false);
+  assert.deepEqual(payload.extra.headers, { 'X-Keep': '1' });
+});
+
+test('invalid tariffs JSON or non-object value blocks submission with error toast', async () => {
+  const env = await environment();
+  await env.edit({
+    id: 13, name: 'priced', type: 'openai', protocol: 'openai',
+    base_url: 'https://priced.example/v1', models: ['gpt-5'], extra: {},
+  });
+  for (const invalid of ['{bad json', '[]', 'null', '"string"', '123']) {
+    const callsBefore = env.calls.length;
+    const toastsBefore = env.toasts.length;
+    env.form.elements.tariffs.value = invalid;
+    await env.form.listeners.submit({ currentTarget: env.form, preventDefault() {} });
+    assert.equal(env.calls.length, callsBefore, `expected no submit for ${invalid}`);
+    assert.equal(env.toasts.length, toastsBefore + 1);
+    assert.equal(env.toasts.at(-1)[1], 'error');
+  }
+});
+
+test('fill tariff template button populates valid pricing.py-compatible JSON', async () => {
+  const env = await environment();
+  env.channels.openCreate();
+  assert.equal(env.form.elements.tariffs.value, '');
+
+  env.form.elements.models.value = 'claude-sonnet-4, claude-opus-4';
+  const fillBtn = env.getNode('fillTariffTemplateBtn');
+  fillBtn.listeners.click();
+  const parsed = JSON.parse(env.form.elements.tariffs.value);
+  assert.ok(parsed['claude-sonnet-4']);
+  assert.equal(typeof parsed['claude-sonnet-4'].version, 'string');
+  assert.equal(typeof parsed['claude-sonnet-4'].currency, 'string');
+  assert.equal(typeof parsed['claude-sonnet-4'].timezone, 'string');
+  assert.ok(Array.isArray(parsed['claude-sonnet-4'].tiers));
+  assert.ok(Array.isArray(parsed['claude-sonnet-4'].periods));
+  assert.ok(Array.isArray(parsed['claude-sonnet-4'].periods[0].weekdays));
+
+  // Verify backend pricing.py accepts the generated template without error.
+  const status = execFileSync(python, [
+    '-c',
+    'import json, sys; from types import SimpleNamespace; from rotor.gateway.pricing import calculate_usage_cost; '
+    + 'tariffs = json.loads(sys.argv[1]); '
+    + 'ch = SimpleNamespace(extra={"tariffs": tariffs}); '
+    + 'usage = SimpleNamespace(usage_source="provider", uncached_input_tokens=1000, cached_tokens=200, cache_write_tokens=100, cache_write_5m_tokens=0, cache_write_1h_tokens=0, completion_tokens=500); '
+    + 'print(calculate_usage_cost(ch, logical_model="claude-sonnet-4", provider_model="claude-sonnet-4", usage=usage).status)',
+    env.form.elements.tariffs.value,
+  ], { cwd: root, encoding: 'utf8' }).trim();
+  assert.equal(status, 'calculated');
+
+  // Empty models falls back to "*" wildcard key.
+  env.form.elements.models.value = '';
+  fillBtn.listeners.click();
+  assert.ok(JSON.parse(env.form.elements.tariffs.value)['*']);
+});
+
+test('missing tariffs form field degrades safely and preserves existing extra.tariffs', async () => {
+  const env = await environment({ includeTariffsField: false });
+  const existingTariffs = { '*': { version: 'v1', currency: 'USD', rates: { input: 1, output: 4 } } };
+  await env.edit({
+    id: 14, name: 'legacy-mock', type: 'openai', protocol: 'openai',
+    base_url: 'https://legacy.example/v1', models: ['gpt-5'],
+    extra: { tariffs: existingTariffs },
+  });
+  await env.form.listeners.submit({ currentTarget: env.form, preventDefault() {} });
+  const [url, payload] = env.calls.at(-1);
+  assert.equal(url, '/api/admin/channels/14');
+  assert.deepEqual(payload.extra.tariffs, existingTariffs);
 });
