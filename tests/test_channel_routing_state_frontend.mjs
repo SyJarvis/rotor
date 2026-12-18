@@ -114,14 +114,50 @@ const cooldown = (overrides = {}) => ({
   known_channel: true, ...overrides,
 });
 
-test('a coolable channel offers a one-click cooldown reset', async () => {
-  const html = await render('en', [cooldown()]);
-  assert.match(html, /data-channel-cooldown-reset="1"/);
-  assert.match(html, /Clear cooldown/);
-  assert.match(html, /btn-tiny/);
+const openDetail = (page, id = '1') => page.namespace.onClick({
+  dataset: {},
+  closest: (selector) => (selector === '[data-channel-detail]' ? { dataset: { channelDetail: String(id) } } : null),
 });
 
-test('reset clears the channel via the API and refreshes badges', async () => {
+test('main channels table omits cooldown badges and cooling status filter option', async () => {
+  const html = await render('zh-CN', [cooldown()]);
+  assert.match(html, /<table class="channels-table">/);
+  assert.match(html, /<thead>/);
+  assert.match(html, /<tbody>/);
+  assert.equal((html.match(/<tr class="channel-row/g) || []).length, 1);
+  assert.doesNotMatch(html, /cooldown-badge/);
+  assert.doesNotMatch(html, /data-channel-cooldown-reset/);
+  assert.doesNotMatch(html, /<option value="cooling"/);
+});
+
+test('detail modal merges cooling and healthy models with one-click cooldown reset', async () => {
+  const richChannel = {
+    ...channel,
+    models: ['healthy-alpha', 'gpt-5.6-terra', 'healthy-beta'],
+  };
+  const page = await mount({
+    language: 'en',
+    routingResponses: [{ cooldowns: [cooldown()] }],
+    channels: [richChannel],
+  });
+  await page.namespace.load();
+  assert.doesNotMatch(page.container.innerHTML, /cooldown-badge/);
+  assert.doesNotMatch(page.container.innerHTML, /data-channel-cooldown-reset/);
+
+  await openDetail(page, '1');
+  const html = page.container.innerHTML;
+  const modalHtml = html.slice(html.indexOf('channel-detail-modal'));
+  assert.match(modalHtml, /data-channel-cooldown-reset="1"/);
+  assert.match(modalHtml, /Clear cooldown/);
+  assert.match(modalHtml, /btn-tiny/);
+  assert.match(modalHtml, /ch-model-item cooling/);
+  assert.match(modalHtml, /Cooling · 17s/);
+  assert.ok(modalHtml.indexOf('gpt-5.6-terra') < modalHtml.indexOf('healthy-alpha'), 'cooling model should appear before healthy models');
+  assert.ok(modalHtml.indexOf('healthy-alpha') < modalHtml.indexOf('healthy-beta'));
+  page.namespace.unload();
+});
+
+test('reset clears the channel via the API and refreshes detail modal state', async () => {
   const timers = [];
   const page = await mount({
     language: 'en',
@@ -129,6 +165,7 @@ test('reset clears the channel via the API and refreshes badges', async () => {
     timers,
   });
   await page.namespace.load();
+  await openDetail(page, '1');
   assert.match(page.container.innerHTML, /cooldown-badge/);
 
   await page.namespace.onClick({
@@ -140,10 +177,11 @@ test('reset clears the channel via the API and refreshes badges', async () => {
   const reset = page.requests.findIndex((url) => url.endsWith('/cooldown/reset'));
   assert.ok(reset >= 0, page.requests.join(', '));
   assert.doesNotMatch(page.container.innerHTML, /cooldown-badge/);
+  assert.doesNotMatch(page.container.innerHTML, /data-channel-cooldown-reset/);
   page.namespace.unload();
 });
 
-test('a rejected reset surfaces the error and keeps the badge', async () => {
+test('a rejected reset surfaces the error and keeps the badge in detail modal', async () => {
   const timers = [];
   const page = await mount({
     language: 'en',
@@ -152,6 +190,7 @@ test('a rejected reset surfaces the error and keeps the badge', async () => {
     failReset: '404 No cooldown for model',
   });
   await page.namespace.load();
+  await openDetail(page, '1');
   await page.namespace.onClick({
     closest: (selector) => (selector.includes('cooldown-reset')
       ? { dataset: { channelCooldownReset: '1' } }
@@ -170,6 +209,7 @@ test('a declined confirmation sends no reset request', async () => {
     confirmResult: false,
   });
   await page.namespace.load();
+  await openDetail(page, '1');
   await page.namespace.onClick({
     closest: (selector) => (selector.includes('cooldown-reset')
       ? { dataset: { channelCooldownReset: '1' } }
@@ -184,8 +224,9 @@ test('every runtime-state message exists in both locales', () => {
   const window = {};
   vm.runInNewContext(translations, { window });
   const keys = [
-    'coolingDown', 'coolingDownHint', 'coolingDownBadge',
-    'coolingDownUnknownChannel', 'recoveryProbeBadge', 'routingStateUnavailable',
+    'coolingDown', 'coolingDownHint', 'coolingDownBadge', 'coolingDownShort',
+    'coolingDownUnknownChannel', 'recoveryProbeBadge', 'recoveryProbeShort',
+    'routingStateUnavailable', 'modelsAndCooldown', 'modelHealthy', 'coolingModelsCount',
   ];
   for (const key of keys) {
     for (const language of ['zh-CN', 'en']) {
@@ -196,41 +237,72 @@ test('every runtime-state message exists in both locales', () => {
   }
 });
 
-test('channel cards surface cooldown state with model and remaining seconds', async () => {
-  const html = await render('zh-CN', [cooldown()]);
-  assert.match(html, /channel-card [^"]*cooling/);
+test('detail modal surfaces cooldown state with model and remaining seconds in zh-CN', async () => {
+  const page = await mount({ language: 'zh-CN', routingResponses: [{ cooldowns: [cooldown()] }] });
+  await page.namespace.load();
+  assert.doesNotMatch(page.container.innerHTML, /cooldown-badge/);
+  await openDetail(page, '1');
+  const html = page.container.innerHTML;
+  assert.match(html, /ch-model-item cooling/);
   assert.match(html, /cooldown-badge/);
   assert.match(html, /gpt-5\.6-terra/);
   assert.match(html, /17s/);
   assert.match(html, /冷却中/);
+  page.namespace.unload();
 });
 
-test('recovery probe and cooling phases use distinct badges', async () => {
-  const html = await render('en', [cooldown({ model: 'glm-5.3', phase: 'probe', remaining_seconds: 0 })]);
+test('recovery probe and cooling phases use distinct badges in detail modal', async () => {
+  const page = await mount({
+    language: 'en',
+    routingResponses: [{ cooldowns: [cooldown({ model: 'glm-5.3', phase: 'probe', remaining_seconds: 0 })] }],
+  });
+  await page.namespace.load();
+  await openDetail(page, '1');
+  const html = page.container.innerHTML;
+  assert.match(html, /ch-model-item probing/);
   assert.match(html, /badge info cooldown-badge/);
-  assert.match(html, /Recovery probe · glm-5\.3/);
+  assert.match(html, /glm-5\.3/);
+  assert.match(html, /Recovery probe/);
+  page.namespace.unload();
 });
 
-test('a cooling channel renders both phases ordered by severity', async () => {
-  const html = await render('en', [
-    cooldown({ model: 'probe-model', phase: 'probe', remaining_seconds: 0 }),
-    cooldown({ model: 'cool-model', remaining_seconds: 9 }),
-  ]);
-  assert.ok(html.indexOf('cool-model') < html.indexOf('probe-model'));
-  assert.equal((html.match(/cooldown-badge/g) || []).length, 2);
+test('a cooling channel renders cooling and probe phases ordered by severity before healthy models', async () => {
+  const page = await mount({
+    language: 'en',
+    channels: [{ ...channel, models: ['healthy-model', 'probe-model', 'cool-model'] }],
+    routingResponses: [{
+      cooldowns: [
+        cooldown({ model: 'probe-model', phase: 'probe', remaining_seconds: 0 }),
+        cooldown({ model: 'cool-model', remaining_seconds: 9 }),
+      ],
+    }],
+  });
+  await page.namespace.load();
+  await openDetail(page, '1');
+  const html = page.container.innerHTML;
+  const modalHtml = html.slice(html.indexOf('channel-detail-modal'));
+  assert.ok(modalHtml.indexOf('cool-model') < modalHtml.indexOf('probe-model'));
+  assert.ok(modalHtml.indexOf('probe-model') < modalHtml.indexOf('healthy-model'));
+  assert.equal((modalHtml.match(/cooldown-badge/g) || []).length, 2);
+  page.namespace.unload();
 });
 
-test('channels without cooldown entries render no badge', async () => {
-  const html = await render('en', []);
+test('channels without cooldown entries render no badge or reset button in detail modal', async () => {
+  const page = await mount({ language: 'en', routingResponses: [{ cooldowns: [] }] });
+  await page.namespace.load();
+  await openDetail(page, '1');
+  const html = page.container.innerHTML;
   assert.doesNotMatch(html, /cooldown-badge/);
-  assert.doesNotMatch(html, /channel-card [^"]*cooling/);
+  assert.doesNotMatch(html, /data-channel-cooldown-reset/);
   assert.doesNotMatch(html, /inline-result error/);
+  page.namespace.unload();
 });
 
-test('unknown runtime error is reported without breaking the channel grid', async () => {
+test('unknown runtime error is reported without breaking the channel table', async () => {
   const html = await render('en', [], { routingError: 'boom' });
   assert.match(html, /Could not read runtime cooldown state/);
   assert.match(html, /boom/);
+  assert.match(html, /<table class="channels-table">/);
   assert.match(html, /openai-pro/);
 });
 
@@ -238,7 +310,7 @@ test('cooldown entries for deleted channels are surfaced separately', async () =
   const html = await render('en', [cooldown({ model: 'gone-model', channel_id: 42, channel_name: null, known_channel: false })]);
   assert.match(html, /Deleted channel #42/);
   assert.match(html, /gone-model/);
-  assert.doesNotMatch(html, /channel-card [^"]*cooling/);
+  assert.doesNotMatch(html, /cooldown-badge/);
 });
 
 test('active cooldowns switch to slower polling once they clear', async () => {
@@ -249,6 +321,7 @@ test('active cooldowns switch to slower polling once they clear', async () => {
     timers,
   });
   await page.namespace.load();
+  await openDetail(page, '1');
   assert.equal(timers.length, 1);
   assert.equal(timers[0].ms, 5000);
   assert.match(page.container.innerHTML, /cooldown-badge/);
@@ -284,6 +357,7 @@ test('cooldowns are keyed by model and channel, not by channel alone', async () 
     timers,
   });
   await page.namespace.load();
+  await openDetail(page, '1');
   const html = page.container.innerHTML;
   assert.equal((html.match(/cooldown-badge/g) || []).length, 2);
   assert.match(html, /Deleted channel #9/);
@@ -296,6 +370,7 @@ test('a routing-state failure schedules another read and recovers', async () => 
     language: 'en', routingResponses: [new Error('down'), { cooldowns: [cooldown()] }], timers,
   });
   await page.namespace.load();
+  await openDetail(page, '1');
   assert.equal(timers.length, 1);
   assert.equal(timers[0].ms, 15000);
   assert.match(page.container.innerHTML, /Could not read runtime cooldown state/);
@@ -311,6 +386,7 @@ test('an initially healthy page discovers a later cooldown', async () => {
     language: 'en', routingResponses: [{ cooldowns: [] }, { cooldowns: [cooldown()] }],
   });
   await page.namespace.load();
+  await openDetail(page, '1');
   assert.doesNotMatch(page.container.innerHTML, /cooldown-badge/);
   assert.equal(page.timers[0]?.ms, 15000);
   await page.timers[0].fn();
@@ -335,6 +411,7 @@ test('a polling response received after unload does not render or restart pollin
     language: 'en', routingResponses: [{ cooldowns: [cooldown()] }, () => response],
   });
   await page.namespace.load();
+  await openDetail(page, '1');
   const request = page.timers[0].fn();
   page.namespace.unload();
   const before = page.renders;
@@ -363,6 +440,7 @@ test('hidden pages pause polling and refresh when visible again', async () => {
     language: 'en', routingResponses: [{ cooldowns: [cooldown()] }, { cooldowns: [] }],
   });
   await page.namespace.load();
+  await openDetail(page, '1');
   await page.setHidden(true);
   assert.equal(page.timers[0].cancelled, true);
   const before = page.requests.length;
@@ -444,7 +522,7 @@ test('render preserves focus and caret selection on #chSearch', async () => {
   page.namespace.unload();
 });
 
-test('compact channel card omits full base_url and model chips in favor of summary and detail button', async () => {
+test('channel table row omits full base_url and model list in favor of summary and detail button', async () => {
   const richChannel = {
     ...channel,
     id: 5,
@@ -459,11 +537,13 @@ test('compact channel card omits full base_url and model chips in favor of summa
     },
   };
   const html = await render('en', [], { channels: [richChannel] });
+  assert.match(html, /<table class="channels-table">/);
   assert.doesNotMatch(html, /api\.compact-example\.test/);
   assert.doesNotMatch(html, /model-5/);
   assert.doesNotMatch(html, /model-6/);
-  assert.doesNotMatch(html, /class="ch-base"/);
   assert.match(html, /data-channel-detail="5"/);
+  assert.match(html, /data-channel-test="5"/);
+  assert.match(html, /data-channel-edit="5"/);
   assert.match(html, /6 models/);
   assert.match(html, /75%/);
   assert.match(html, /P1/);
@@ -523,13 +603,17 @@ test('channel detail modal opens from nested icon click, shows full details, and
   page.namespace.unload();
 });
 
-test('channel detail and compact card i18n keys exist in both locales', () => {
+test('channel table and detail modal i18n keys exist in both locales', () => {
   const window = {};
   vm.runInNewContext(translations, { window });
   const keys = [
     'channelDetails', 'details', 'modelsCount', 'tariffsBadge',
     'tariffsStatus', 'tariffsConfigured', 'tariffsNotConfigured',
     'quotaDetails', 'requestStats', 'close',
+    'channelCol', 'statusCol', 'quotaCol', 'modelsCol',
+    'trafficCol', 'priorityCol', 'actionsCol',
+    'modelsAndCooldown', 'modelHealthy', 'coolingModelsCount',
+    'coolingDownShort', 'recoveryProbeShort',
   ];
   for (const key of keys) {
     for (const language of ['zh-CN', 'en']) {

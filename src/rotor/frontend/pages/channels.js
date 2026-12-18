@@ -1,4 +1,4 @@
-// Channels page — card grid with filter + actions.
+// Channels page — dense table view with filter, detail modal + actions.
 
 import { api } from "../api.js?v=3";
 import { t } from "../i18n.js";
@@ -440,28 +440,13 @@ function routingLabel(entry) {
     .replace("{{seconds}}", String(entry.remaining_seconds));
 }
 
-function routingBadges(channelId) {
+function sortedRoutingEntries(channelId) {
   const entries = routingEntries(channelId);
-  if (!entries.length) return "";
+  if (!entries.length) return [];
   const order = { cooldown: 0, probe: 1 };
-  const badges = entries
-    .sort((a, b) => (order[a.phase] - order[b.phase])
-      || (b.remaining_seconds - a.remaining_seconds)
-      || a.model.localeCompare(b.model))
-    .map((entry) => {
-      const type = entry.phase === "probe" ? "info" : "warning";
-      const icon = entry.phase === "probe" ? "radar" : "hourglass";
-      return `<span class="badge ${type} cooldown-badge" title="${escapeHtml(t("coolingDownHint"))}">`
-        + `<i data-lucide="${icon}"></i>${escapeHtml(routingLabel(entry))}</span>`;
-    });
-  const action = `<button class="btn-secondary btn-tiny" data-channel-cooldown-reset="${channelId}"`
-    + ` title="${escapeHtml(t("resetCooldownHint"))}">`
-    + `<i data-lucide="zap"></i>${escapeHtml(t("resetCooldown"))}</button>`;
-  return `${badges.join("")}${action}`;
-}
-
-function hasCooldown(channelId) {
-  return routingEntries(channelId).length > 0;
+  return entries.sort((a, b) => (order[a.phase] - order[b.phase])
+    || (b.remaining_seconds - a.remaining_seconds)
+    || a.model.localeCompare(b.model));
 }
 
 function hasAnyCooldown() {
@@ -1041,7 +1026,6 @@ export function render() {
     if (state.filter.provider && c.type !== state.filter.provider) return false;
     if (state.filter.status === "enabled" && !c.enabled) return false;
     if (state.filter.status === "disabled" && c.enabled) return false;
-    if (state.filter.status === "cooling" && !hasCooldown(c.id)) return false;
     return true;
   });
 
@@ -1073,7 +1057,6 @@ export function render() {
         <option value="">${t("allStatus") || "All status"}</option>
         <option value="enabled" ${state.filter.status === "enabled" ? "selected" : ""}>${t("enable")}</option>
         <option value="disabled" ${state.filter.status === "disabled" ? "selected" : ""}>${t("disable")}</option>
-        <option value="cooling" ${state.filter.status === "cooling" ? "selected" : ""}>${t("coolingDown")}</option>
       </select>
       <div class="spacer"></div>
       <span class="muted text-sm">${filtered.length} / ${state.channels.length}</span>
@@ -1083,7 +1066,18 @@ export function render() {
 
     ${filtered.length === 0
       ? `<div class="empty-state"><i data-lucide="layers"></i><h3>${t("noChannels") || "暂无渠道"}</h3><p>${t("noChannelsHint") || "点击右上角新增一个渠道"}</p></div>`
-      : `<div class="channel-grid">${filtered.map(renderCard).join("")}</div>`}
+      : `<div class="table-wrap channels-table-wrap"><div class="table-scroll"><table class="channels-table">
+          <thead><tr>
+            <th>${escapeHtml(t("channelCol"))}</th>
+            <th>${escapeHtml(t("statusCol"))}</th>
+            <th>${escapeHtml(t("quotaCol"))}</th>
+            <th>${escapeHtml(t("modelsCol"))}</th>
+            <th>${escapeHtml(t("trafficCol"))}</th>
+            <th class="col-num">${escapeHtml(t("priorityCol"))}</th>
+            <th class="col-actions">${escapeHtml(t("actionsCol"))}</th>
+          </tr></thead>
+          <tbody>${filtered.map(renderRow).join("")}</tbody>
+        </table></div></div>`}
     ${renderDetailModal()}
   `;
 
@@ -1109,7 +1103,7 @@ function tariffSummary(c) {
   return { configured: count > 0, count };
 }
 
-function renderCard(c) {
+function renderRow(c) {
   const total = c.total_requests || 0;
   const succ = c.success_requests || 0;
   const fail = c.failed_requests || 0;
@@ -1121,71 +1115,88 @@ function renderCard(c) {
     ? allModels.slice(0, 3).join(", ") + (allModels.length > 3 ? ` … (+${allModels.length - 3})` : "")
     : "";
   const modelsLabel = String(t("modelsCount") || "{{count}} models").replace("{{count}}", String(allModels.length));
-  const reqLabel = Array.isArray(t("metrics")) ? t("metrics")[0] : t("metrics");
   const test = state.testResult[c.id];
   const menuOpen = state.openMenu === c.id;
-  const cooling = hasCooldown(c.id);
   const auth = savedOAuthState(c.auth_status, state.authSyncError[c.id]);
   const reauthRequired = c.auth_type === "oauth" && c.auth_status === "reauth_required";
   const editLabel = t(reauthRequired ? "oauthSignInAgain" : "edit");
+  const testLabel = t(c.auth_type === "oauth" ? "oauthCheck" : "test");
   const tariff = tariffSummary(c);
+  const quotaHtml = hasUsagePanel(c) ? renderOAuthBlock(c) : "";
 
   return `
-    <div class="channel-card ${c.enabled ? "" : "disabled"}${cooling ? " cooling" : ""}">
-      <div class="ch-head">
-        <span class="status-dot ${c.enabled ? "on" : ""}"></span>
-        <span class="ch-name" title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</span>
-        <span class="ch-id">#${c.id}</span>
-        <div class="ch-head-actions">
-          <button class="icon-btn ch-icon-btn" data-channel-edit="${c.id}" title="${escapeHtml(editLabel)}" aria-label="${escapeHtml(editLabel)}">
-            <i data-lucide="${reauthRequired ? "log-in" : "pencil"}"></i>
+    <tr class="channel-row${c.enabled ? "" : " disabled"}${menuOpen ? " menu-open" : ""}">
+      <td class="ch-col-name">
+        <div class="ch-name-row">
+          <span class="status-dot ${c.enabled ? "on" : ""}"></span>
+          <button type="button" class="ch-name-btn" data-channel-detail="${c.id}" title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</button>
+          <span class="ch-id">#${c.id}</span>
+        </div>
+        <div class="ch-sub-meta">
+          ${badge(c.type, "accent")}
+          ${c.protocol ? `<span class="ch-proto">${escapeHtml(c.protocol)}</span>` : ""}
+          ${c.auth_type === "oauth" ? badge("ChatGPT OAuth", "accent") : ""}
+          ${tariff.configured ? badge(t("tariffsBadge"), "info") : ""}
+        </div>
+        ${test ? `<div class="inline-result ch-row-test ${test.ok ? "success" : "error"}">${escapeHtml(test.message)}</div>` : ""}
+      </td>
+      <td class="ch-col-status">
+        <div class="ch-status-stack">
+          ${statusBadge(c.enabled)}
+          ${c.auth_type === "oauth" ? badge(t(auth.key), auth.type === "error" ? "danger" : auth.type) : ""}
+        </div>
+      </td>
+      <td class="ch-col-quota">${quotaHtml || '<span class="muted">—</span>'}</td>
+      <td class="ch-col-models">
+        <div class="chips">
+          <button type="button" class="ch-models-btn" data-channel-detail="${c.id}" title="${escapeHtml(modelTitle)}">
+            ${escapeHtml(modelsLabel)}
           </button>
-          <button class="icon-btn ch-icon-btn" data-channel-detail="${c.id}" title="${escapeHtml(t("details"))}" aria-label="${escapeHtml(t("details"))}">
-            <i data-lucide="info"></i>
+        </div>
+      </td>
+      <td class="ch-col-traffic">
+        <div class="ch-traffic-meta">
+          <span class="mono">${total}</span>
+          <span class="muted">·</span>
+          <span class="mono">${rate}%</span>
+        </div>
+        <div class="bar-mini">
+          <div class="seg-success" style="width:${succW}%"></div>
+          <div class="seg-failed" style="width:${failW}%"></div>
+        </div>
+      </td>
+      <td class="ch-col-priority col-num"><span class="mono">P${c.priority ?? 0}</span></td>
+      <td class="ch-col-actions col-actions">
+        <div class="ch-row-actions">
+          <button type="button" class="btn-secondary btn-sm ch-action-btn" data-channel-test="${c.id}" title="${escapeHtml(testLabel)}" aria-label="${escapeHtml(testLabel)}">
+            <i data-lucide="activity"></i><span>${escapeHtml(testLabel)}</span>
+          </button>
+          <button type="button" class="btn-secondary btn-sm ch-action-btn" data-channel-edit="${c.id}" title="${escapeHtml(editLabel)}" aria-label="${escapeHtml(editLabel)}">
+            <i data-lucide="${reauthRequired ? "log-in" : "pencil"}"></i><span>${escapeHtml(editLabel)}</span>
           </button>
           <div class="dropdown">
-            <button class="dropdown-trigger" data-channel-menu="${c.id}" aria-label="更多操作">
+            <button type="button" class="dropdown-trigger" data-channel-menu="${c.id}" aria-label="${escapeHtml(t("actionsCol"))}">
               <i data-lucide="more-vertical"></i>
             </button>
             <div class="dropdown-menu ${menuOpen ? "" : "hidden"}" data-menu-for="${c.id}">
-              <button class="dropdown-item" data-channel-probe="${c.id}">
+              <button type="button" class="dropdown-item" data-channel-detail="${c.id}">
+                <i data-lucide="info"></i>${escapeHtml(t("details"))}
+              </button>
+              <button type="button" class="dropdown-item" data-channel-probe="${c.id}">
                 <i data-lucide="radar"></i>${t("probeModels")}
               </button>
-              <button class="dropdown-item" data-channel-test="${c.id}">
-                <i data-lucide="activity"></i>${t(c.auth_type === "oauth" ? "oauthCheck" : "test")}
-              </button>
-              <button class="dropdown-item" data-channel-toggle="${c.id}" data-enabled="${c.enabled}">
+              <button type="button" class="dropdown-item" data-channel-toggle="${c.id}" data-enabled="${c.enabled}">
                 <i data-lucide="${c.enabled ? "pause" : "play"}"></i>${c.enabled ? t("disable") : t("enable")}
               </button>
               <div class="dropdown-divider"></div>
-              <button class="dropdown-item danger" data-channel-delete="${c.id}">
+              <button type="button" class="dropdown-item danger" data-channel-delete="${c.id}">
                 <i data-lucide="trash-2"></i>${t("delete")}
               </button>
             </div>
           </div>
         </div>
-      </div>
-      <div class="ch-meta">
-        ${badge(c.type, "accent")}
-        ${c.enabled ? `<span class="sr-only">${statusBadge(c.enabled)}</span>` : statusBadge(c.enabled)}
-        ${c.auth_type === "oauth" ? badge("ChatGPT OAuth", "accent") : ""}
-        ${c.auth_type === "oauth" ? badge(t(auth.key), auth.type === "error" ? "danger" : auth.type) : ""}
-        ${tariff.configured ? badge(t("tariffsBadge"), "info") : ""}
-      </div>
-      ${hasUsagePanel(c) ? renderOAuthBlock(c) : ""}
-      ${cooling ? `<div class="ch-meta cooldown-row">${routingBadges(c.id)}</div>` : ""}
-      <div class="chips">
-        <span class="chip ch-summary-chip" title="${escapeHtml(modelTitle)}">${escapeHtml(modelsLabel)}</span>
-        <span class="chip ch-summary-chip">${total} ${escapeHtml(reqLabel)}</span>
-        <span class="chip ch-summary-chip">${rate}%</span>
-        <span class="chip ch-summary-chip">P${c.priority ?? 0}</span>
-      </div>
-      ${test ? `<div class="inline-result ${test.ok ? "success" : "error"}">${escapeHtml(test.message)}</div>` : ""}
-      <div class="bar-mini">
-        <div class="seg-success" style="width:${succW}%"></div>
-        <div class="seg-failed" style="width:${failW}%"></div>
-      </div>
-    </div>`;
+      </td>
+    </tr>`;
 }
 
 function renderDetailModal() {
@@ -1199,7 +1210,11 @@ function renderDetailModal() {
   const succW = total ? (succ / total) * 100 : 0;
   const failW = total ? (fail / total) * 100 : 0;
   const allModels = c.models || [];
-  const cooling = hasCooldown(c.id);
+  const coolingEntries = sortedRoutingEntries(c.id);
+  const coolingByModel = new Map(coolingEntries.map((entry) => [entry.model, entry]));
+  const healthyModels = allModels.filter((m) => !coolingByModel.has(m));
+  const totalModelsCount = coolingEntries.length + healthyModels.length;
+  const coolingCountLabel = String(t("coolingModelsCount") || "{{count}} cooling").replace("{{count}}", String(coolingEntries.length));
   const test = state.testResult[c.id];
   const auth = savedOAuthState(c.auth_status, state.authSyncError[c.id]);
   const authSummary = c.auth_type === "oauth"
@@ -1211,6 +1226,25 @@ function renderDetailModal() {
     : t("tariffsNotConfigured");
   const metrics = Array.isArray(t("metrics")) ? t("metrics") : ["Requests", "Success", "Failed"];
   const reauthRequired = c.auth_type === "oauth" && c.auth_status === "reauth_required";
+
+  const modelItems = [
+    ...coolingEntries.map((entry) => {
+      const isProbe = entry.phase === "probe";
+      const type = isProbe ? "info" : "warning";
+      const icon = isProbe ? "radar" : "hourglass";
+      const shortState = isProbe
+        ? t("recoveryProbeShort")
+        : String(t("coolingDownShort") || "Cooling · {{seconds}}s").replace("{{seconds}}", String(entry.remaining_seconds));
+      return `<div class="ch-model-item ${isProbe ? "probing" : "cooling"}" title="${escapeHtml(t("coolingDownHint"))}">
+        <span class="ch-model-name"><i data-lucide="${icon}"></i>${escapeHtml(entry.model)}</span>
+        <span class="badge ${type} cooldown-badge">${escapeHtml(shortState)}</span>
+      </div>`;
+    }),
+    ...healthyModels.map((m) => `<div class="ch-model-item healthy">
+      <span class="ch-model-name">${escapeHtml(m)}</span>
+      <span class="ch-model-state muted">${escapeHtml(t("modelHealthy"))}</span>
+    </div>`),
+  ];
 
   return `
     <div class="modal channel-detail-modal" role="dialog" aria-modal="true" aria-labelledby="channelDetailTitle">
@@ -1260,11 +1294,15 @@ function renderDetailModal() {
           </div>
 
           <div class="ch-detail-section">
-            <div class="ch-detail-section-label">${escapeHtml(t("models"))} (${allModels.length})</div>
-            <div class="chips ch-detail-models">
-              ${allModels.length
-                ? allModels.map((m) => `<span class="chip">${escapeHtml(m)}</span>`).join("")
-                : `<span class="muted text-sm">—</span>`}
+            <div class="ch-detail-section-head">
+              <div class="ch-detail-section-label">
+                ${escapeHtml(t("modelsAndCooldown"))} (${totalModelsCount})
+                ${coolingEntries.length ? `<span class="badge warning ch-cooling-count">${escapeHtml(coolingCountLabel)}</span>` : ""}
+              </div>
+              ${coolingEntries.length ? `<button type="button" class="btn-secondary btn-tiny" data-channel-cooldown-reset="${c.id}" title="${escapeHtml(t("resetCooldownHint"))}"><i data-lucide="zap"></i>${escapeHtml(t("resetCooldown"))}</button>` : ""}
+            </div>
+            <div class="ch-detail-model-list">
+              ${modelItems.length ? modelItems.join("") : `<span class="muted text-sm">—</span>`}
             </div>
           </div>
 
@@ -1274,7 +1312,6 @@ function renderDetailModal() {
               ${renderOAuthBlock(c)}
             </div>` : ""}
 
-          ${cooling ? `<div class="ch-meta cooldown-row">${routingBadges(c.id)}</div>` : ""}
           ${test ? `<div class="inline-result ${test.ok ? "success" : "error"}">${escapeHtml(test.message)}</div>` : ""}
 
           <div class="ch-detail-section">
@@ -1468,12 +1505,11 @@ async function runTest(id) {
   const generation = loadGeneration;
   let outcome;
   if (oauth) renderOAuth();
-  const card = document.querySelector(`[data-channel-test="${id}"]`)?.closest(".channel-card");
-  if (card) {
-    const btn = card.querySelector(`[data-channel-test="${id}"]`);
+  const btn = document.querySelector(`[data-channel-test="${id}"]`);
+  if (btn) {
     btn.disabled = true;
-    btn.innerHTML = `<i data-lucide="loader-2" class="spin"></i>${t("testing") || "..."}`;
-    refreshIcons(card);
+    btn.innerHTML = `<i data-lucide="loader-2" class="spin"></i><span>${t("testing") || "..."}</span>`;
+    refreshIcons(btn);
   }
   try {
     const result = await api(`/api/admin/channels/${id}/test`, { method: "POST" });
