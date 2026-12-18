@@ -54,6 +54,9 @@ class StreamingUsageAccumulator:
     cache_write_tokens: int = 0
     cache_write_5m_tokens: int = 0
     cache_write_1h_tokens: int = 0
+    reasoning_tokens: int = 0
+    input_audio_tokens: int = 0
+    output_audio_tokens: int = 0
     has_provider_usage: bool = False
 
     def observe(self, usage: UsageData) -> None:
@@ -63,6 +66,7 @@ class StreamingUsageAccumulator:
             or usage.uncached_input_tokens
             or usage.cached_tokens
             or usage.cache_write_tokens
+            or usage.input_audio_tokens
         )
         if has_input_snapshot:
             self.prompt_tokens = usage.prompt_tokens
@@ -71,9 +75,18 @@ class StreamingUsageAccumulator:
             self.cache_write_tokens = usage.cache_write_tokens
             self.cache_write_5m_tokens = usage.cache_write_5m_tokens
             self.cache_write_1h_tokens = usage.cache_write_1h_tokens
+            self.input_audio_tokens = usage.input_audio_tokens
         self.completion_tokens = max(
             self.completion_tokens,
             usage.completion_tokens,
+        )
+        self.reasoning_tokens = max(
+            self.reasoning_tokens,
+            usage.reasoning_tokens,
+        )
+        self.output_audio_tokens = max(
+            self.output_audio_tokens,
+            usage.output_audio_tokens,
         )
 
     def to_usage_data(self, service: "AccountingService") -> UsageData:
@@ -86,6 +99,9 @@ class StreamingUsageAccumulator:
             cache_write_5m_tokens=self.cache_write_5m_tokens,
             cache_write_1h_tokens=self.cache_write_1h_tokens,
             uncached_input_tokens=self.uncached_input_tokens,
+            reasoning_tokens=self.reasoning_tokens,
+            input_audio_tokens=self.input_audio_tokens,
+            output_audio_tokens=self.output_audio_tokens,
         )
 
 
@@ -506,6 +522,9 @@ class AccountingService:
         cache_write_5m_tokens: int = 0,
         cache_write_1h_tokens: int = 0,
         uncached_input_tokens: int | None = None,
+        reasoning_tokens: int = 0,
+        input_audio_tokens: int = 0,
+        output_audio_tokens: int = 0,
     ) -> UsageData:
         if not has_provider_usage:
             return UsageData(usage_source="missing")
@@ -519,11 +538,16 @@ class AccountingService:
                     "cache_write_tokens": cache_write_tokens,
                     "cache_write_5m_tokens": cache_write_5m_tokens,
                     "cache_write_1h_tokens": cache_write_1h_tokens,
+                    "audio_tokens": input_audio_tokens,
                     **(
                         {"uncached_tokens": uncached_input_tokens}
                         if uncached_input_tokens is not None
                         else {}
                     ),
+                },
+                "completion_tokens_details": {
+                    "reasoning_tokens": reasoning_tokens,
+                    "audio_tokens": output_audio_tokens,
                 },
             }
         })
