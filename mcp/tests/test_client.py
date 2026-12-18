@@ -520,3 +520,84 @@ def test_get_request_trace_rejects_oversized_response() -> None:
         await http_client.aclose()
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("status_code", "body"),
+    [
+        (502, b"<html><body>502 Bad Gateway</body></html>"),
+        (503, b"<html><body>503 Service Unavailable</body></html>"),
+    ],
+)
+def test_error_status_with_html_body_maps_to_retryable_control_api_error(
+    status_code: int,
+    body: bytes,
+) -> None:
+    async def exercise() -> None:
+        transport = httpx.MockTransport(
+            lambda _: httpx.Response(
+                status_code,
+                content=body,
+                headers={"Content-Type": "text/html"},
+            )
+        )
+        http_client = httpx.AsyncClient(transport=transport)
+        async with RotorControlClient(
+            _settings(),
+            http_client=http_client,
+        ) as client:
+            with pytest.raises(ControlAPIError) as captured:
+                await client.get_request_trace("req-123")
+        await http_client.aclose()
+
+        assert captured.value.status_code == status_code
+        assert captured.value.code == "control_api_error"
+        assert captured.value.retryable is True
+
+    asyncio.run(exercise())
+
+
+def test_validation_error_422_preserves_fastapi_detail_message() -> None:
+    async def exercise() -> None:
+        transport = httpx.MockTransport(
+            lambda _: httpx.Response(
+                422,
+                json={"detail": [{"msg": "Input should be greater than 0"}]},
+            )
+        )
+        http_client = httpx.AsyncClient(transport=transport)
+        async with RotorControlClient(
+            _settings(),
+            http_client=http_client,
+        ) as client:
+            with pytest.raises(ControlAPIError) as captured:
+                await client.list_channels(limit=0)
+        await http_client.aclose()
+
+        assert captured.value.status_code == 422
+        assert captured.value.code == "control_api_error"
+        assert captured.value.retryable is False
+        assert "Input should be greater than 0" in captured.value.message
+
+    asyncio.run(exercise())
+
+
+def test_success_status_with_invalid_json_raises_invalid_response() -> None:
+    async def exercise() -> None:
+        transport = httpx.MockTransport(
+            lambda _: httpx.Response(
+                200,
+                content=b"not-json",
+                headers={"Content-Type": "application/json"},
+            )
+        )
+        http_client = httpx.AsyncClient(transport=transport)
+        async with RotorControlClient(
+            _settings(),
+            http_client=http_client,
+        ) as client:
+            with pytest.raises(InvalidControlAPIResponse):
+                await client.get_request_trace("req-123")
+        await http_client.aclose()
+
+    asyncio.run(exercise())
