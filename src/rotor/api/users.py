@@ -343,6 +343,10 @@ async def update_key(token_id: int, payload: KeyPatch, actor: AdminActor = Depen
         raise HTTPException(422, "name and enabled cannot be null")
     for field, value in changes.items():
         setattr(token, field, value)
+    if "expire_time" in changes:
+        new_expire_time = changes["expire_time"]
+        if new_expire_time is None or utc_datetime(new_expire_time) > datetime.now(timezone.utc):
+            token.expired = False
     await db.commit()
     await db.refresh(token)
     return key_info(token, user)

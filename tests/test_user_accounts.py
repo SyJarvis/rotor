@@ -473,3 +473,46 @@ def test_unowned_token_empty_allowed_channels_denies_all_channels():
                 with pytest.raises(ModelNotFoundException):
                     await get_available_channels('one',token,db)
     run(scenario())
+
+
+def test_extending_or_clearing_expire_time_clears_expired_flag():
+    async def scenario():
+        async with Harness() as h:
+            await h.create_user('alice')
+            await h.use_user('alice')
+
+            past = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+            created = await h.client.post('/api/me/tokens', json={'name': 'expiring', 'expire_time': past})
+            assert created.status_code == 201, created.text
+            token_id = created.json()['id']
+            token_key = created.json()['key']
+
+            # First use after expiration marks token.expired = True.
+            denied = await h.client.get('/v1/models', headers={'Authorization': f'Bearer {token_key}'})
+            assert denied.status_code == 401
+            async with h.sessions() as db:
+                assert (await db.get(Token, token_id)).expired is True
+
+            # Extending expire_time into the future clears expired and restores auth.
+            future = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+            extended = await h.client.patch(f'/api/me/tokens/{token_id}', json={'expire_time': future})
+            assert extended.status_code == 200, extended.text
+            assert extended.json()['expired'] is False
+            allowed = await h.client.get('/v1/models', headers={'Authorization': f'Bearer {token_key}'})
+            assert allowed.status_code == 200, allowed.text
+
+            # Expire again, then clear expire_time to null.
+            reexpired = await h.client.patch(f'/api/me/tokens/{token_id}', json={'expire_time': past})
+            assert reexpired.status_code == 200, reexpired.text
+            assert (await h.client.get('/v1/models', headers={'Authorization': f'Bearer {token_key}'})).status_code == 401
+            async with h.sessions() as db:
+                assert (await db.get(Token, token_id)).expired is True
+
+            cleared = await h.client.patch(f'/api/me/tokens/{token_id}', json={'expire_time': None})
+            assert cleared.status_code == 200, cleared.text
+            assert cleared.json()['expired'] is False
+            assert cleared.json()['expire_time'] is None
+            restored = await h.client.get('/v1/models', headers={'Authorization': f'Bearer {token_key}'})
+            assert restored.status_code == 200, restored.text
+
+    run(scenario())
