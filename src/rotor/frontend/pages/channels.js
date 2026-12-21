@@ -8,7 +8,7 @@ import {
   skeletonCards, showInline, hideInline, refreshIcons, toast,
 } from "../ui.js";
 
-let state = { channels: [], filter: { q: "", provider: "", status: "" }, testResult: {}, authSyncError: {}, openMenu: null, detailChannelId: null, routingState: {}, routingError: null, quota: {} };
+let state = { channels: [], filter: { q: "", provider: "", status: "" }, testResult: {}, authSyncError: {}, openMenu: null, routingState: {}, routingError: null, quota: {} };
 
 export const editState = { id: null, authType: "api_key", authStatus: null, authExpiresAt: null, authError: null, authSyncError: false, tariffs: undefined };
 let editRequest = 0;
@@ -519,7 +519,6 @@ export function unload() {
   active = false;
   loadGeneration += 1;
   editRequest += 1;
-  state.detailChannelId = null;
   clearTimeout(routingTimer);
   routingTimer = null;
   clearTimeout(renderTimer);
@@ -1084,7 +1083,6 @@ export function render() {
     ${filtered.length === 0
       ? `<div class="empty-state"><i data-lucide="layers"></i><h3>${t("noChannels") || "暂无渠道"}</h3><p>${t("noChannelsHint") || "点击右上角新增一个渠道"}</p></div>`
       : `<div class="channel-grid">${filtered.map(renderCard).join("")}</div>`}
-    ${renderDetailModal()}
   `;
 
   bindToolbar();
@@ -1100,15 +1098,6 @@ export function render() {
   refreshIcons(container);
 }
 
-function tariffSummary(c) {
-  const tariffs = c?.extra?.tariffs;
-  if (!tariffs || typeof tariffs !== "object" || Array.isArray(tariffs)) {
-    return { configured: false, count: 0 };
-  }
-  const count = Object.keys(tariffs).length;
-  return { configured: count > 0, count };
-}
-
 function renderCard(c) {
   const total = c.total_requests || 0;
   const succ = c.success_requests || 0;
@@ -1116,207 +1105,77 @@ function renderCard(c) {
   const rate = total ? Math.round((succ / total) * 100) : 0;
   const succW = total ? (succ / total) * 100 : 0;
   const failW = total ? (fail / total) * 100 : 0;
-  const allModels = c.models || [];
-  const modelTitle = allModels.length
-    ? allModels.slice(0, 3).join(", ") + (allModels.length > 3 ? ` … (+${allModels.length - 3})` : "")
-    : "";
-  const modelsLabel = String(t("modelsCount") || "{{count}} models").replace("{{count}}", String(allModels.length));
-  const reqLabel = Array.isArray(t("metrics")) ? t("metrics")[0] : t("metrics");
+  const models = (c.models || []).slice(0, 4);
+  const more = (c.models || []).length - models.length;
   const test = state.testResult[c.id];
   const menuOpen = state.openMenu === c.id;
   const cooling = hasCooldown(c.id);
   const auth = savedOAuthState(c.auth_status, state.authSyncError[c.id]);
-  const reauthRequired = c.auth_type === "oauth" && c.auth_status === "reauth_required";
-  const editLabel = t(reauthRequired ? "oauthSignInAgain" : "edit");
-  const tariff = tariffSummary(c);
 
   return `
     <div class="channel-card ${c.enabled ? "" : "disabled"}${cooling ? " cooling" : ""}">
       <div class="ch-head">
         <span class="status-dot ${c.enabled ? "on" : ""}"></span>
-        <span class="ch-name" title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</span>
+        <span class="ch-name">${escapeHtml(c.name)}</span>
         <span class="ch-id">#${c.id}</span>
-        <div class="ch-head-actions">
-          <button class="icon-btn ch-icon-btn" data-channel-edit="${c.id}" title="${escapeHtml(editLabel)}" aria-label="${escapeHtml(editLabel)}">
-            <i data-lucide="${reauthRequired ? "log-in" : "pencil"}"></i>
+        <div class="dropdown">
+          <button class="dropdown-trigger" data-channel-menu="${c.id}" aria-label="更多操作">
+            <i data-lucide="more-vertical"></i>
           </button>
-          <button class="icon-btn ch-icon-btn" data-channel-detail="${c.id}" title="${escapeHtml(t("details"))}" aria-label="${escapeHtml(t("details"))}">
-            <i data-lucide="info"></i>
-          </button>
-          <div class="dropdown">
-            <button class="dropdown-trigger" data-channel-menu="${c.id}" aria-label="更多操作">
-              <i data-lucide="more-vertical"></i>
+          <div class="dropdown-menu ${menuOpen ? "" : "hidden"}" data-menu-for="${c.id}">
+            <button class="dropdown-item" data-channel-probe="${c.id}">
+              <i data-lucide="radar"></i>${t("probeModels")}
             </button>
-            <div class="dropdown-menu ${menuOpen ? "" : "hidden"}" data-menu-for="${c.id}">
-              <button class="dropdown-item" data-channel-probe="${c.id}">
-                <i data-lucide="radar"></i>${t("probeModels")}
-              </button>
-              <button class="dropdown-item" data-channel-test="${c.id}">
-                <i data-lucide="activity"></i>${t(c.auth_type === "oauth" ? "oauthCheck" : "test")}
-              </button>
-              <button class="dropdown-item" data-channel-toggle="${c.id}" data-enabled="${c.enabled}">
-                <i data-lucide="${c.enabled ? "pause" : "play"}"></i>${c.enabled ? t("disable") : t("enable")}
-              </button>
-              <div class="dropdown-divider"></div>
-              <button class="dropdown-item danger" data-channel-delete="${c.id}">
-                <i data-lucide="trash-2"></i>${t("delete")}
-              </button>
-            </div>
+            <button class="dropdown-item" data-channel-test="${c.id}">
+              <i data-lucide="activity"></i>${t(c.auth_type === "oauth" ? "oauthCheck" : "test")}
+            </button>
+            <button class="dropdown-item" data-channel-toggle="${c.id}" data-enabled="${c.enabled}">
+              <i data-lucide="${c.enabled ? "pause" : "play"}"></i>${c.enabled ? t("disable") : t("enable")}
+            </button>
+            <div class="dropdown-divider"></div>
+            <button class="dropdown-item danger" data-channel-delete="${c.id}">
+              <i data-lucide="trash-2"></i>${t("delete")}
+            </button>
           </div>
         </div>
       </div>
       <div class="ch-meta">
         ${badge(c.type, "accent")}
-        ${c.enabled ? `<span class="sr-only">${statusBadge(c.enabled)}</span>` : statusBadge(c.enabled)}
+        ${badge(c.protocol, "info")}
         ${c.auth_type === "oauth" ? badge("ChatGPT OAuth", "accent") : ""}
         ${c.auth_type === "oauth" ? badge(t(auth.key), auth.type === "error" ? "danger" : auth.type) : ""}
-        ${tariff.configured ? badge(t("tariffsBadge"), "info") : ""}
+        ${statusBadge(c.enabled)}
       </div>
+      <div class="ch-base" title="${escapeHtml(c.base_url || "")}">${escapeHtml(c.base_url || "")}</div>
       ${hasUsagePanel(c) ? renderOAuthBlock(c) : ""}
       ${cooling ? `<div class="ch-meta cooldown-row">${routingBadges(c.id)}</div>` : ""}
       <div class="chips">
-        <span class="chip ch-summary-chip" title="${escapeHtml(modelTitle)}">${escapeHtml(modelsLabel)}</span>
-        <span class="chip ch-summary-chip">${total} ${escapeHtml(reqLabel)}</span>
-        <span class="chip ch-summary-chip">${rate}%</span>
-        <span class="chip ch-summary-chip">P${c.priority ?? 0}</span>
+        ${models.map((m) => `<span class="chip">${escapeHtml(m)}</span>`).join("")}
+        ${more > 0 ? `<span class="chip muted">+${more}</span>` : ""}
       </div>
       ${test ? `<div class="inline-result ${test.ok ? "success" : "error"}">${escapeHtml(test.message)}</div>` : ""}
-      <div class="bar-mini">
-        <div class="seg-success" style="width:${succW}%"></div>
-        <div class="seg-failed" style="width:${failW}%"></div>
-      </div>
-    </div>`;
-}
-
-function renderDetailModal() {
-  if (state.detailChannelId === null) return "";
-  const c = state.channels.find((entry) => String(entry.id) === String(state.detailChannelId));
-  if (!c) return "";
-  const total = c.total_requests || 0;
-  const succ = c.success_requests || 0;
-  const fail = c.failed_requests || 0;
-  const rate = total ? Math.round((succ / total) * 100) : 0;
-  const succW = total ? (succ / total) * 100 : 0;
-  const failW = total ? (fail / total) * 100 : 0;
-  const allModels = c.models || [];
-  const cooling = hasCooldown(c.id);
-  const test = state.testResult[c.id];
-  const auth = savedOAuthState(c.auth_status, state.authSyncError[c.id]);
-  const authSummary = c.auth_type === "oauth"
-    ? `ChatGPT OAuth · ${t(auth.key)}`
-    : (c.auth_type && c.auth_type !== "api_key" ? c.auth_type : t("apiKeyAuth"));
-  const tariff = tariffSummary(c);
-  const tariffLabel = tariff.configured
-    ? `${t("tariffsConfigured")} (${tariff.count})`
-    : t("tariffsNotConfigured");
-  const metrics = Array.isArray(t("metrics")) ? t("metrics") : ["Requests", "Success", "Failed"];
-  const reauthRequired = c.auth_type === "oauth" && c.auth_status === "reauth_required";
-
-  return `
-    <div class="modal channel-detail-modal" role="dialog" aria-modal="true" aria-labelledby="channelDetailTitle">
-      <div class="modal-backdrop" data-channel-detail-close></div>
-      <div class="modal-panel channel-detail-panel">
-        <header class="modal-head">
-          <div class="ch-detail-title">
-            <span class="status-dot ${c.enabled ? "on" : ""}"></span>
-            <h2 id="channelDetailTitle">${escapeHtml(c.name)}</h2>
-            <span class="ch-id">#${c.id}</span>
-            ${statusBadge(c.enabled)}
-          </div>
-          <button type="button" class="icon-btn" data-channel-detail-close aria-label="${escapeHtml(t("close"))}">
-            <i data-lucide="x"></i>
-          </button>
-        </header>
-        <div class="ch-detail-body">
-          <div class="ch-detail-meta-grid">
-            <div class="ch-detail-kv">
-              <span class="ch-detail-k">${escapeHtml(t("provider"))}</span>
-              <span class="ch-detail-v">${escapeHtml(c.type || "—")}</span>
-            </div>
-            <div class="ch-detail-kv">
-              <span class="ch-detail-k">${escapeHtml(t("protocol"))}</span>
-              <span class="ch-detail-v">${escapeHtml(c.protocol || "—")}</span>
-            </div>
-            <div class="ch-detail-kv">
-              <span class="ch-detail-k">${escapeHtml(t("authType"))}</span>
-              <span class="ch-detail-v">${escapeHtml(authSummary)}</span>
-            </div>
-            <div class="ch-detail-kv">
-              <span class="ch-detail-k">${escapeHtml(t("priority"))}</span>
-              <span class="ch-detail-v">P${c.priority ?? 0}</span>
-            </div>
-            <div class="ch-detail-kv">
-              <span class="ch-detail-k">${escapeHtml(t("tariffsStatus"))}</span>
-              <span class="ch-detail-v">${escapeHtml(tariffLabel)}</span>
-            </div>
-          </div>
-
-          <div class="ch-detail-section">
-            <div class="ch-detail-section-label">${escapeHtml(t("upstreamBaseUrl"))}</div>
-            <div class="ch-detail-url-row">
-              <code class="ch-detail-url">${escapeHtml(c.base_url || "—")}</code>
-              ${c.base_url ? `<button type="button" class="btn-secondary btn-sm" data-copy-value="${escapeHtml(c.base_url)}"><i data-lucide="copy"></i>${escapeHtml(t("copy"))}</button>` : ""}
-            </div>
-          </div>
-
-          <div class="ch-detail-section">
-            <div class="ch-detail-section-label">${escapeHtml(t("models"))} (${allModels.length})</div>
-            <div class="chips ch-detail-models">
-              ${allModels.length
-                ? allModels.map((m) => `<span class="chip">${escapeHtml(m)}</span>`).join("")
-                : `<span class="muted text-sm">—</span>`}
-            </div>
-          </div>
-
-          ${hasUsagePanel(c) ? `
-            <div class="ch-detail-section">
-              <div class="ch-detail-section-label">${escapeHtml(t("quotaDetails"))}</div>
-              ${renderOAuthBlock(c)}
-            </div>` : ""}
-
-          ${cooling ? `<div class="ch-meta cooldown-row">${routingBadges(c.id)}</div>` : ""}
-          ${test ? `<div class="inline-result ${test.ok ? "success" : "error"}">${escapeHtml(test.message)}</div>` : ""}
-
-          <div class="ch-detail-section">
-            <div class="ch-detail-section-label">${escapeHtml(t("requestStats"))}</div>
-            <div class="ch-detail-stats">
-              <div class="stat-mini">
-                <span class="lbl">${escapeHtml(metrics[0])}</span>
-                <span class="val">${total}</span>
-              </div>
-              <div class="stat-mini">
-                <span class="lbl">${escapeHtml(metrics[1])}</span>
-                <span class="val">${succ}</span>
-              </div>
-              <div class="stat-mini">
-                <span class="lbl">${escapeHtml(metrics[2])}</span>
-                <span class="val">${fail}</span>
-              </div>
-              <div class="stat-mini">
-                <span class="lbl">${escapeHtml(t("successRate") || "Success")}</span>
-                <span class="val">${rate}%</span>
-              </div>
-            </div>
-            <div class="bar-mini">
-              <div class="seg-success" style="width:${succW}%"></div>
-              <div class="seg-failed" style="width:${failW}%"></div>
-            </div>
-          </div>
+      <div class="ch-stats">
+        <div class="stat-mini">
+          <span class="lbl">${t("metrics")[0]}</span>
+          <span class="val">${total}</span>
         </div>
-        <footer class="modal-actions">
-          <button type="button" class="btn-secondary" data-channel-edit="${c.id}">
-            <i data-lucide="${reauthRequired ? "log-in" : "pencil"}"></i>${escapeHtml(t(reauthRequired ? "oauthSignInAgain" : "edit"))}
-          </button>
-          <button type="button" class="btn-secondary" data-channel-test="${c.id}">
-            <i data-lucide="activity"></i>${escapeHtml(t(c.auth_type === "oauth" ? "oauthCheck" : "chatTestConnection"))}
-          </button>
-          <button type="button" class="btn-secondary" data-channel-probe="${c.id}">
-            <i data-lucide="radar"></i>${escapeHtml(t("probeModels"))}
-          </button>
-          <button type="button" class="btn-primary" data-channel-detail-close>
-            ${escapeHtml(t("close"))}
-          </button>
-        </footer>
+        <div class="stat-mini">
+          <span class="lbl">${t("successRate") || "Success"}</span>
+          <span class="val">${rate}%</span>
+        </div>
+        <div class="stat-mini">
+          <span class="lbl">${t("priority")}</span>
+          <span class="val">${c.priority}</span>
+        </div>
+      </div>
+      <div class="row" style="gap:10px;align-items:center">
+        <div class="bar-mini" style="flex:1">
+          <div class="seg-success" style="width:${succW}%"></div>
+          <div class="seg-failed" style="width:${failW}%"></div>
+        </div>
+        <button class="btn-secondary" data-channel-edit="${c.id}">
+          <i data-lucide="${c.auth_type === "oauth" && c.auth_status === "reauth_required" ? "log-in" : "pencil"}"></i>${t(c.auth_type === "oauth" && c.auth_status === "reauth_required" ? "oauthSignInAgain" : "edit")}
+        </button>
       </div>
     </div>`;
 }
@@ -1337,21 +1196,6 @@ function debouncedRender() {
 }
 
 export async function onClick(target) {
-  const detailBtn = target.closest?.("[data-channel-detail]") || (target.dataset?.channelDetail ? target : null);
-  const detailId = detailBtn?.dataset.channelDetail;
-  if (detailId) {
-    state.openMenu = null;
-    state.detailChannelId = Number(detailId);
-    render();
-    return true;
-  }
-
-  if (target.closest?.("[data-channel-detail-close]") || target.dataset?.channelDetailClose !== undefined) {
-    state.detailChannelId = null;
-    render();
-    return true;
-  }
-
   // toggle dropdown menu
   const menuTrigger = target.closest("[data-channel-menu]");
   if (menuTrigger) {
@@ -1392,10 +1236,6 @@ export async function onClick(target) {
   const editBtn = target.closest?.("[data-channel-edit]") || (target.dataset?.channelEdit ? target : null);
   const editId = editBtn?.dataset.channelEdit;
   if (editId) {
-    if (state.detailChannelId !== null) {
-      state.detailChannelId = null;
-      render();
-    }
     const channel = state.channels.find((c) => String(c.id) === String(editId));
     if (channel) await openEdit(channel);
     return true;
@@ -1416,7 +1256,6 @@ export async function onClick(target) {
   const del = delBtn?.dataset.channelDelete;
   if (del && confirm(`${t("confirmDeleteChannel")} ${del}?`)) {
     state.openMenu = null;
-    if (String(state.detailChannelId) === String(del)) state.detailChannelId = null;
     await api(`/api/admin/channels/${del}`, { method: "DELETE" });
     toast(t("deleted"), "success");
     await load();
@@ -1433,12 +1272,6 @@ if (typeof document !== "undefined") {
     state.openMenu = null;
     render();
   }, true);
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && state.detailChannelId !== null) {
-      state.detailChannelId = null;
-      render();
-    }
-  });
 }
 
 async function resetChannelCooldown(id) {
