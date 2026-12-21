@@ -53,9 +53,9 @@ def _channel(channel_id, protocol, capabilities=None, provider_type="openai"):
         ({"response_format": {"type": "json_object"}}, {"structured_output"}),
         ({"response_format": {"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "object"}}}}, {"structured_output"}),
         ({"response_format": {"type": "json_object", "extra_vendor": True}}, {"structured_output"}),
-        ({"response_format": {"type": "vendor_custom"}}, {"openai_chat_native"}),
-        ({"response_format": {"type": "json_schema"}}, {"openai_chat_native"}),
-        ({"messages": [{"role": "assistant", "content": "ok", "reasoning_content": "thought"}]}, {"openai_chat_native"}),
+        ({"response_format": {"type": "vendor_custom"}}, set()),
+        ({"response_format": {"type": "json_schema"}}, set()),
+        ({"messages": [{"role": "assistant", "content": "ok", "reasoning_content": "thought"}]}, set()),
         ({"reasoning_effort": "high"}, {"reasoning_effort"}),
     ],
 )
@@ -79,21 +79,27 @@ def test_chat_request_capabilities(fields, expected):
         ({"stream": True, "messages": [{"role": "user", "content": [{
             "type": "image", "source": {"type": "url", "url": "https://image.example/a.png"},
         }]}]}, {"stream", "vision"}),
-        ({"thinking": {"type": "adaptive"}}, {"anthropic_native"}),
+        ({"thinking": {"type": "adaptive"}}, set()),
+        ({"top_k": 40, "context_management": {"edits": []}, "output_config": {"effort": "high"}}, set()),
+        ({"tool_choice": {"type": "auto", "disable_parallel_tool_use": True}}, set()),
+        ({"tools": [{"type": "web_search_20250305", "name": "web_search"}]}, {"function_call"}),
         ({"messages": [{"role": "user", "content": [{
             "type": "document", "source": {"type": "text", "data": "document body"},
-        }]}]}, {"anthropic_native"}),
+        }]}]}, set()),
         ({"messages": [{"role": "assistant", "content": [{
             "type": "thinking", "thinking": "thought", "signature": "sig",
-        }]}]}, {"anthropic_native"}),
+        }]}]}, set()),
         ({"messages": [{"role": "user", "content": [{
             "type": "future_native_block", "payload": "keep me",
-        }]}]}, {"anthropic_native"}),
+        }]}]}, set()),
+        ({"messages": [{"role": "user", "content": [{
+            "type": "tool_result", "tool_use_id": "tool-1", "content": "failed", "is_error": True,
+        }]}]}, {"function_call"}),
         ({"messages": [{"role": "user", "content": [{
             "type": "tool_result", "tool_use_id": "tool-1", "content": [{
                 "type": "image", "source": {"type": "url", "url": "https://image.example/a.png"},
             }],
-        }]}]}, {"function_call", "vision", "anthropic_native"}),
+        }]}]}, {"function_call", "vision"}),
     ],
 )
 def test_anthropic_request_capabilities(fields, expected):
@@ -148,14 +154,22 @@ def test_protocol_guards_precede_protocol_affinity_and_lease(required, preferred
     assert not decision.lease_used
 
 
-def _patch_endpoint(monkeypatch, endpoint, channels):
+def _patch_endpoint(monkeypatch, endpoint, channels, *, preferred_channel_id=1, headers=None):
     from rotor.services.session_leases import SessionLeasePreference
     monkeypatch.setattr(endpoint, "get_available_channels", AsyncMock(return_value=channels))
-    monkeypatch.setattr(endpoint, "get_session_lease_preference", AsyncMock(return_value=SessionLeasePreference(1)))
+    monkeypatch.setattr(
+        endpoint,
+        "get_session_lease_preference",
+        AsyncMock(return_value=SessionLeasePreference(preferred_channel_id)),
+    )
     monkeypatch.setattr(endpoint, "routing_engine", RoutingEngine(strategy="fallback_order"))
+    raw_headers = [
+        (key.lower().encode("latin-1"), value.encode("latin-1"))
+        for key, value in (headers or {}).items()
+    ]
     return Request({
         "type": "http", "method": "POST", "path": "/v1/messages",
-        "headers": [], "client": ("127.0.0.1", 1),
+        "headers": raw_headers, "client": ("127.0.0.1", 1),
     })
 
 
@@ -187,22 +201,40 @@ def test_endpoint_rejects_unsupported_tools_or_images_before_upstream(monkeypatc
     create_client.assert_not_called()
 
 
-@pytest.mark.parametrize("native_protocol,provider_type", [("anthropic", "openai"), ("openai", "zhipu"), (None, "openai")])
-def test_anthropic_native_semantics_reach_http_body_or_fail_without_upstream(monkeypatch, native_protocol, provider_type):
+@pytest.mark.parametrize("has_native_channel", [True, False])
+def test_anthropic_extension_fields_prefer_native_or_fallback_to_openai(monkeypatch, has_native_channel):
     channels = [_channel(1, "openai")]
-    if native_protocol is not None:
-        channels.append(_channel(2, native_protocol, provider_type=provider_type))
-    http_request = _patch_endpoint(monkeypatch, anthropic_endpoint, channels)
+    if has_native_channel:
+        channels.append(_channel(2, "anthropic", provider_type="anthropic"))
+    http_request = _patch_endpoint(
+        monkeypatch,
+        anthropic_endpoint,
+        channels,
+        preferred_channel_id=None,
+    )
     seen = []
-    response_body = {
+    anthropic_response = {
         "id": "msg-1", "type": "message", "role": "assistant", "model": "model-a",
         "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn",
         "usage": {"input_tokens": 4, "output_tokens": 1},
     }
+    openai_response = {
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "model": "model-a",
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": "ok"},
+            "finish_reason": "stop",
+        }],
+        "usage": {"prompt_tokens": 4, "completion_tokens": 1, "total_tokens": 5},
+    }
 
     def upstream(request):
-        seen.append(json.loads(request.content))
-        return httpx.Response(200, json=response_body)
+        seen.append((request.url.path, dict(request.headers), json.loads(request.content)))
+        if request.url.path.endswith("/messages"):
+            return httpx.Response(200, json=anthropic_response)
+        return httpx.Response(200, json=openai_response)
 
     monkeypatch.setattr(anthropic_endpoint, "AsyncClient", lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(upstream)))
     accounting = SimpleNamespace(
@@ -223,15 +255,178 @@ def test_anthropic_native_semantics_reach_http_body_or_fail_without_upstream(mon
         ],
     }
     request = AnthropicMessageRequest.model_validate(fields)
-    call = anthropic_endpoint.messages(request, http_request, Response(), db=SimpleNamespace(commit=AsyncMock()), token=SimpleNamespace(id=7))
-    if native_protocol is None:
-        with pytest.raises(ChannelException) as captured:
-            asyncio.run(call)
-        assert captured.value.status_code == 503
-        assert "anthropic_native" in captured.value.detail["error"]["message"]
-        assert seen == []
+    result = asyncio.run(
+        anthropic_endpoint.messages(
+            request,
+            http_request,
+            Response(),
+            db=SimpleNamespace(commit=AsyncMock()),
+            token=SimpleNamespace(id=7),
+        )
+    )
+    assert len(seen) == 1
+    path, _, body = seen[0]
+    if has_native_channel:
+        assert path == "/v1/messages"
+        assert result == anthropic_response
+        assert body["messages"] == fields["messages"]
+        assert body["thinking"] == fields["thinking"]
     else:
-        assert asyncio.run(call) == response_body
-        assert len(seen) == 1
-        assert seen[0]["messages"] == fields["messages"]
-        assert seen[0]["thinking"] == fields["thinking"]
+        assert path == "/v1/chat/completions"
+        assert result["type"] == "message"
+        assert result["content"] == [{"type": "text", "text": "ok"}]
+        assert "thinking" not in body
+
+
+@pytest.mark.parametrize("has_native_channel", [False, True])
+def test_claude_code_request_routes_to_native_or_falls_back_to_openai(monkeypatch, has_native_channel):
+    channels = [_channel(1, "openai")]
+    if has_native_channel:
+        channels.append(_channel(2, "anthropic", provider_type="anthropic"))
+    beta_header = "interleaved-thinking-2025-05-14,context-management-2025-06-27"
+    http_request = _patch_endpoint(
+        monkeypatch,
+        anthropic_endpoint,
+        channels,
+        preferred_channel_id=None,
+        headers={"anthropic-beta": beta_header},
+    )
+    seen = []
+    anthropic_response = {
+        "id": "msg-cc-1",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-5",
+        "content": [{"type": "text", "text": "done"}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 12, "output_tokens": 3},
+    }
+    openai_response = {
+        "id": "chatcmpl-cc-1",
+        "object": "chat.completion",
+        "model": "claude-sonnet-4-5",
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": "done"},
+            "finish_reason": "stop",
+        }],
+        "usage": {"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15},
+    }
+
+    def upstream(request):
+        seen.append((request.url.path, dict(request.headers), json.loads(request.content)))
+        if request.url.path.endswith("/messages"):
+            return httpx.Response(200, json=anthropic_response)
+        return httpx.Response(200, json=openai_response)
+
+    monkeypatch.setattr(
+        anthropic_endpoint,
+        "AsyncClient",
+        lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(upstream)),
+    )
+    accounting = SimpleNamespace(
+        record_routing_decision=Mock(),
+        record_success=AsyncMock(),
+        extract_usage=AccountingService().extract_usage,
+    )
+    monkeypatch.setattr(anthropic_endpoint, "accounting_service", accounting)
+    monkeypatch.setattr(anthropic_endpoint, "attempt_recorder", SimpleNamespace(record=AsyncMock()))
+    monkeypatch.setattr(anthropic_endpoint, "conversation_store", SimpleNamespace(
+        start=AsyncMock(return_value=SimpleNamespace(conversation_id="conv-cc-1")),
+        append_routing=AsyncMock(),
+        append_response=AsyncMock(),
+        append_usage=AsyncMock(),
+        finish=AsyncMock(),
+    ))
+
+    fields = {
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 1024,
+        "thinking": {"type": "adaptive", "display": "omitted"},
+        "context_management": {
+            "edits": [{"type": "clear_thinking_20251015", "keep": "all"}],
+        },
+        "output_config": {"effort": "high"},
+        "tools": [
+            {
+                "name": "Read",
+                "description": "Read a file",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                },
+                "defer_loading": True,
+            },
+            {
+                "type": "web_search_20250305",
+                "name": "web_search",
+            },
+        ],
+        "messages": [
+            {"role": "user", "content": "Inspect the repository."},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "thinking", "thinking": "Let me check.", "signature": "sig-cc"},
+                    {"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "README.md"}},
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_1", "content": "not found", "is_error": True},
+                    {"type": "text", "text": "Try another file."},
+                ],
+            },
+        ],
+    }
+    request = AnthropicMessageRequest.model_validate(fields)
+    result = asyncio.run(
+        anthropic_endpoint.messages(
+            request,
+            http_request,
+            Response(),
+            db=SimpleNamespace(commit=AsyncMock()),
+            token=SimpleNamespace(id=7),
+        )
+    )
+
+    assert len(seen) == 1
+    path, headers, body = seen[0]
+    if has_native_channel:
+        assert path == "/v1/messages"
+        assert headers.get("anthropic-beta") == beta_header
+        assert body["thinking"] == fields["thinking"]
+        assert body["context_management"] == fields["context_management"]
+        assert body["output_config"] == fields["output_config"]
+        assert body["tools"] == fields["tools"]
+        assert result == anthropic_response
+    else:
+        assert path == "/v1/chat/completions"
+        assert "anthropic-beta" not in headers
+        assert "thinking" not in body
+        assert "context_management" not in body
+        assert "output_config" not in body
+        assert body["tools"] == [
+            {
+                "type": "function",
+                "function": {
+                    "name": "Read",
+                    "description": "Read a file",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"path": {"type": "string"}},
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "web_search",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            },
+        ]
+        assert result["type"] == "message"
+        assert result["content"] == [{"type": "text", "text": "done"}]
+        assert result["stop_reason"] == "end_turn"

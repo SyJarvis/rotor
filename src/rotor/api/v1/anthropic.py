@@ -211,8 +211,10 @@ def anthropic_to_openai_request(anthropic_request: AnthropicMessageRequest) -> C
                 image_parts.clear()
 
             for block in content:
+                if not isinstance(block, dict):
+                    continue
                 if block.get("type") == "text":
-                    text_parts.append(block.get("text", ""))
+                    text_parts.append(block.get("text") or "")
                 elif block.get("type") == "image":
                     part = _anthropic_image_to_openai_part(block)
                     if part is not None:
@@ -234,8 +236,10 @@ def anthropic_to_openai_request(anthropic_request: AnthropicMessageRequest) -> C
             text_parts = []
             tool_calls = []
             for block in content:
+                if not isinstance(block, dict):
+                    continue
                 if block.get("type") == "text":
-                    text_parts.append(block.get("text", ""))
+                    text_parts.append(block.get("text") or "")
                 elif block.get("type") == "tool_use":
                     tool_calls.append(ToolCall(
                         id=block.get("id", ""),
@@ -260,7 +264,7 @@ def anthropic_to_openai_request(anthropic_request: AnthropicMessageRequest) -> C
             Tool(function=Function(
                 name=tool.name,
                 description=tool.description,
-                parameters=tool.input_schema,
+                parameters=tool.input_schema or {"type": "object", "properties": {}},
             ))
             for tool in anthropic_request.tools
         ]
