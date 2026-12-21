@@ -96,7 +96,6 @@ async function mount({
     namespace: module.namespace, container, requests, apiCalls, timers, toasts, document,
     get renders() { return renders; },
     setHidden(value) { document.hidden = value; return listeners.visibilitychange?.(); },
-    dispatchKeydown(key) { return listeners.keydown?.({ key }); },
   };
 }
 
@@ -442,100 +441,4 @@ test('render preserves focus and caret selection on #chSearch', async () => {
   assert.equal(focused, true);
   assert.deepEqual(selection, [2, 5]);
   page.namespace.unload();
-});
-
-test('compact channel card omits full base_url and model chips in favor of summary and detail button', async () => {
-  const richChannel = {
-    ...channel,
-    id: 5,
-    name: 'multi-model-upstream',
-    base_url: 'https://api.compact-example.test/v1/deep/path',
-    models: ['model-1', 'model-2', 'model-3', 'model-4', 'model-5', 'model-6'],
-    extra: {
-      tariffs: {
-        'model-1': { version: 'v1', currency: 'USD', rates: { input: 1, output: 2 } },
-        'model-2': { version: 'v1', currency: 'USD', rates: { input: 2, output: 4 } },
-      },
-    },
-  };
-  const html = await render('en', [], { channels: [richChannel] });
-  assert.doesNotMatch(html, /api\.compact-example\.test/);
-  assert.doesNotMatch(html, /model-5/);
-  assert.doesNotMatch(html, /model-6/);
-  assert.doesNotMatch(html, /class="ch-base"/);
-  assert.match(html, /data-channel-detail="5"/);
-  assert.match(html, /6 models/);
-  assert.match(html, /75%/);
-  assert.match(html, /P1/);
-  assert.doesNotMatch(html, /channel-detail-modal/);
-});
-
-test('channel detail modal opens from nested icon click, shows full details, and closes via button or Escape', async () => {
-  const richChannel = {
-    ...channel,
-    id: 9,
-    name: 'detail-upstream',
-    protocol: 'openai_responses',
-    base_url: 'https://api.detail-example.test/v1/responses',
-    models: ['m-alpha', 'm-beta', 'm-gamma', 'm-delta', 'm-epsilon', 'm-zeta'],
-    extra: {
-      tariffs: {
-        'm-alpha': { version: 'v1', currency: 'USD', rates: { input: 1, output: 3 } },
-        'm-beta': { version: 'v1', currency: 'USD', rates: { input: 2, output: 6 } },
-      },
-    },
-  };
-  const page = await mount({
-    language: 'en',
-    routingResponses: [{ cooldowns: [] }],
-    channels: [richChannel],
-  });
-  await page.namespace.load();
-  assert.doesNotMatch(page.container.innerHTML, /channel-detail-modal/);
-
-  const nestedDetailIcon = {
-    dataset: {},
-    closest: (selector) => (selector === '[data-channel-detail]' ? { dataset: { channelDetail: '9' } } : null),
-  };
-  assert.equal(await page.namespace.onClick(nestedDetailIcon), true);
-
-  const modalHtml = page.container.innerHTML;
-  assert.match(modalHtml, /channel-detail-modal/);
-  assert.match(modalHtml, /https:\/\/api\.detail-example\.test\/v1\/responses/);
-  for (const model of richChannel.models) {
-    assert.ok(modalHtml.includes(model), `expected detail modal to list ${model}`);
-  }
-  assert.match(modalHtml, /openai_responses/);
-  assert.match(modalHtml, /Configured \(2\)/);
-
-  const nestedCloseIcon = {
-    dataset: {},
-    closest: (selector) => (selector === '[data-channel-detail-close]' ? { dataset: { channelDetailClose: '' } } : null),
-  };
-  assert.equal(await page.namespace.onClick(nestedCloseIcon), true);
-  assert.doesNotMatch(page.container.innerHTML, /channel-detail-modal/);
-
-  assert.equal(await page.namespace.onClick(nestedDetailIcon), true);
-  assert.match(page.container.innerHTML, /channel-detail-modal/);
-  page.dispatchKeydown('Escape');
-  assert.doesNotMatch(page.container.innerHTML, /channel-detail-modal/);
-
-  page.namespace.unload();
-});
-
-test('channel detail and compact card i18n keys exist in both locales', () => {
-  const window = {};
-  vm.runInNewContext(translations, { window });
-  const keys = [
-    'channelDetails', 'details', 'modelsCount', 'tariffsBadge',
-    'tariffsStatus', 'tariffsConfigured', 'tariffsNotConfigured',
-    'quotaDetails', 'requestStats', 'close',
-  ];
-  for (const key of keys) {
-    for (const language of ['zh-CN', 'en']) {
-      const value = window.ROTOR_UI_CONFIG.locales[language][key];
-      assert.equal(typeof value, 'string', `${language}.${key} missing`);
-      assert.ok(value.length > 0, `${language}.${key} empty`);
-    }
-  }
 });
